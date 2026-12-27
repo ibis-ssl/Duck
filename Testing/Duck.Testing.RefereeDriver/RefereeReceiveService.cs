@@ -149,7 +149,9 @@ internal sealed class RefereeReceiveService : IRefereeCommandSource, IAsyncDispo
                             HasYellowTeamInfo: packet.Yellow is not null,
                             HasBlueScore: packet.Blue?.HasScore == true,
                             HasYellowScore: packet.Yellow?.HasScore == true,
-                            StageTimeLeftMicroseconds: packet.HasStageTimeLeft ? packet.StageTimeLeft : null),
+                            StageTimeLeftMicroseconds: packet.HasStageTimeLeft ? packet.StageTimeLeft : null,
+ReceivedAtUtc: datagram.ReceiveAttempt.ReceivedAtUtc),
+
                         endpoint, receiveEpoch.Number, acceptedCount);
                 }
             }

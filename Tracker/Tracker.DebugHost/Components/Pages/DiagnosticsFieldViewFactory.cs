@@ -74,12 +74,11 @@ internal static class DiagnosticsFieldViewFactory
         TrackerPacketSnapshotSemanticSummary? summary)
     {
         return summary?.Balls
-            .Select(ball => new SSL_DetectionBall
+            .Select(ball =>
             {
-                Confidence = ball.Visibility,
-                X = (float)ball.XMm,
-                Y = (float)ball.YMm,
-                Z = (float)ball.ZMm,
+                var display = new SSL_DetectionBall { X = (float)ball.XMm, Y = (float)ball.YMm, Z = (float)ball.ZMm };
+                if (ball.VisibilityProvided != false) display.Confidence = ball.Visibility;
+                return display;
             })
             .ToArray() ?? [];
     }
@@ -114,19 +113,18 @@ internal static class DiagnosticsFieldViewFactory
         };
     }
 
+    /// <summary>機体の可視性未提供を保持し、指定チームのField表示用DTOを生成する。</summary>
     private static IReadOnlyList<SSL_DetectionRobot> CreateTrackerSourceRobots(
         TrackerPacketSnapshotSemanticSummary? summary,
         string team)
     {
         return summary?.Robots
             .Where(robot => string.Equals(robot.Team, team, StringComparison.OrdinalIgnoreCase))
-            .Select(robot => new SSL_DetectionRobot
+            .Select(robot =>
             {
-                Confidence = robot.Visibility,
-                RobotId = robot.RobotId,
-                X = (float)robot.XMm,
-                Y = (float)robot.YMm,
-                Orientation = robot.OrientationRad,
+                var display = new SSL_DetectionRobot { RobotId = robot.RobotId, X = (float)robot.XMm, Y = (float)robot.YMm, Orientation = robot.OrientationRad };
+                if (robot.VisibilityProvided != false) display.Confidence = robot.Visibility;
+                return display;
             })
             .ToArray() ?? [];
     }

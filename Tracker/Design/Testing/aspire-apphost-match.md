@@ -19,14 +19,14 @@ dotnet run --file scripts/start-duck-simulation.cs -- --play-docker-match
 
 ## 試合の開始から終了まで
 
-AppHost が各サービスの状態を `participant-status.json` に書き込みます。
-以降は `match-controller` が Game Controller から審判指令を受け、制御 API の状態と照合します。
+AppHost は [参加サービスごとの証拠](issue114-positive-readiness-tracking.md)を `participant-status.json` に書き込みます。
+`match-controller` は参加サービス、Duck のビジョン復号、審判 UDP と API の一致を開始前に確認します。共有ファイルの観測時刻が2秒より古ければ使いません。
 
 ![AppHost が準備状態を渡し、試合制御が開始、時計進行、終了を確認して結果を保存する](aspire-apphost-match-lifecycle.dio.svg)
 
 | 図の処理 | 実装 | 確認すること |
 | --- | --- | --- |
-| 準備 | [`WaitForInitialReadinessAsync`](../../../Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs) | 参加サービス、Duck のビジョン復号、審判 UDP と API の一致 |
+| 準備 | [`WaitForInitialReadinessAsync`](../../../Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs) | 三つの条件がそろわなければ初期配置と開始指令へ進まない |
 | 開始 | [`DriveToActiveAsync`](../../../Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs) | 初期配置後に開始を準備。開始済みなら開始指令を重ねない |
 | 進行 | [`ContinueMatchUntilPostGameAsync`](../../../Testing/Duck.Testing.RefereeDriver/RefereeDriver.cs) | ボール配置、時計の進行、前後半の切り替えを監視 |
 | 終了 | [`RunMatchAsync` と `PersistAsync`](../../../Testing/Duck.Testing.RefereeDriver.Host/MatchControllerWorker.cs) | 終了条件と最終状態を照合し、[結果を保存](#試合結果を読む) |
@@ -71,12 +71,13 @@ Windows の一時フォルダにある `duck-aspire-match-results/<stackId>/matc
 
 | 何が起きたか | 結果に残る理由 |
 | --- | --- |
+| 開始前に準備条件がそろわなかった | `stageReached` は `readiness`。取得できた証拠は `initialReadiness` に残る |
 | 監視上限までに `POST_GAME` に到達しなかった | `MATCH_MAXIMUM_TIME_REACHED` |
 | 送信したボール配置が未確認のまま残った | `MATCH_BALL_PLACEMENT_UNCONFIRMED` |
-| 最後の審判情報・参加サービス・ビジョンがそろわなかった | `MATCH_FINAL_EVIDENCE_MISSING` または個別の理由 |
+| 最後の審判情報・参加サービス・ビジョンがそろわなかった | `MATCH_FINAL_EVIDENCE_MISSING` または個別の理由。取得できた証拠は `finalReadiness` に残る |
 | 時計の進行を必須にしたのに前半の時計が進まなかった | `MATCH_IN_PLAY_PROGRESS_MISSING` |
 
-いずれもなければ `passed` です。準備不足や実行中の例外でも、取得できた記録と理由を付けて `failed` の保存を試みます。
+いずれもなければ `passed` です。準備不足や実行中の例外でも、取得できた記録と理由を付けて `failed` の保存を試みます。[開始前の準備不足を記録する試験](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.Tests/MatchControllerWorkerTests.cs#L346-L380)と[終了時の証拠不足を記録する試験](https://github.com/ibis-ssl/Duck/blob/2cad0838f80011d12e50121f830fcb361732557f/Tracker/Tracker.Tests/MatchControllerWorkerTests.cs#L528-L559)で、二つの場面を分けて確認します。
 
 ## GitHub Actions で短縮試合を実行する
 

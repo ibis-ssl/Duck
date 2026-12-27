@@ -81,8 +81,10 @@ Duck・試合制御・記録は Docker 内で動きます。**ビジョンを Wi
 
 ![ビジョン・追跡・審判の配信と下段の Crane、CM4、Simulator 間の制御・応答](aspire-apphost-communication.dio.svg)
 
-対戦時は `CraneIbisPacketAdapter` が 65 バイトの指令を11台分（計715バイト）まとめて `cm4-sim:12345` に送ります。
+Docker 内で Duck を動かす `match` 構成では、`CraneIbisPacketAdapter` が 65 バイトの指令を11台分（計715バイト）まとめて `cm4-sim:12345` に送ります。
 設定の送信先は `cm4-sim:12350` です。CM4 が `mode 3` で Simulator に渡し、Crane から直接は送りません。[転送と再接続](aspire-apphost-transport.md)
+
+Windows 標準試合の Docker 内の機体通信には、[128 バイトの共通形式](../../../Testing/duck-development-udp-design.md#windows-標準試合の機体帰還)を使います。
 
 ## イメージと実行ファイル
 

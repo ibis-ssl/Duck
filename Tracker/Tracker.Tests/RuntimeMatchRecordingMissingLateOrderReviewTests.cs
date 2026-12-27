@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Fizzy.McapSharp;
 using Tracker.CaptureReplay;
+using Tracker.Diagnostics.Mcap;
 
 namespace Tracker.Tests;
 
@@ -12,9 +13,9 @@ namespace Tracker.Tests;
 /// </summary>
 public sealed class RuntimeMatchRecordingMissingLateOrderReviewTests
 {
-    /// <summary>構造が正常な MCAP でも、遅着した入力のフィールド情報の記録と更新順序が欠ければ、コマンドラインでの再計算が失敗することを確認します。</summary>
+    /// <summary>構造が正常な MCAP でも、遅着した入力のフィールド情報の記録と更新順序が欠ければ、履歴検証用の読取と内部再計算が失敗することを確認します。</summary>
     [Fact]
-    public void NR17702_CliRejectsCompleteMcapWithLateGeometryEventsAndOrderOmitted()
+    public void NR17702_HistoricalReplayRejectsCompleteMcapWithLateGeometryEventsAndOrderOmitted()
     {
         var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
             $"duck177-late-order-{Guid.NewGuid():N}")).FullName;
@@ -27,16 +28,8 @@ public sealed class RuntimeMatchRecordingMissingLateOrderReviewTests
 
             // This is a complete MCAP with valid structural CRC, not a truncated partial.
             _ = new McapReaderFactory(path).Validate();
-            using var output = new StringWriter();
-            using var error = new StringWriter();
-            int? exitCode = null;
-            var failure = Record.Exception(() =>
-            {
-                exitCode = CaptureReplayCommand.Run(["--capture", path, "--recalculate"], output, error);
-            });
-
-            Assert.True(failure is InvalidDataException || (failure is null && exitCode != 0),
-                $"Incomplete late-input recording accepted: exit={exitCode}, output={output}, error={error}, failure={failure}");
+            Assert.Throws<InvalidDataException>(() => CaptureReplayRunner.Run(
+                RecordingMcapReader.Read(path), [], 0, 0));
         }
         finally
         {

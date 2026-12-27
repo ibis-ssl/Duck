@@ -1,0 +1,23 @@
+[
+  {
+    "image": "crane:match-20ea45aa78a973d7e7accabe59296f800bfa986c",
+    "index": "sha256:4cb6b2e9face6c6740eb2ffa2c56dc04be63b25de6d3c637e216ef7299272dc0",
+    "amd64": "sha256:2a19bc2eb8088520e73e1d8fb4518ccc724c3dfe0e9ac67631aaafad66c4fb10",
+    "config": "sha256:e37f4c46bdcbde1bb9c41244c0ba9e8289f9314619a518bbaf4930813ec39fe8",
+    "revision": null
+  },
+  {
+    "image": "framework-simulatorcli:c7a7f7d",
+    "index": "sha256:43461b0ddfc018ca925761ac4d1019576f0e06e2ed9944db2354f52fa815813b",
+    "amd64": "sha256:3b4ecd21b14494a6208d6bb1e49be6c52823dd4a3d2c4495fd30c36c57d8a76b",
+    "config": "sha256:674d601728938cc21a09d44f805633bbf058726eb07ec41290a12b22f68c5e98",
+    "revision": "c7a7f7d927f5095516c5af7afeb1058f34475d89"
+  },
+  {
+    "image": "orion-cm4-sim:5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6",
+    "index": "sha256:199d1ce5f745b8b37aefde2d18f1002e84bc43e8ec99d4190841a86d5ee5ff4a",
+    "amd64": "sha256:99f6752b13dbdfab5647e2a818ac46583ccda3f75d0657b1c7c6cd22d0459aca",
+    "config": "sha256:67c4f37bb82594e281f8edc44a7bb4acb833e1649da926b3af408cd75cdf452f",
+    "revision": null
+  }
+]

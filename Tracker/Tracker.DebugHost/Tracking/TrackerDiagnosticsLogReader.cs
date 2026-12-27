@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fizzy.McapSharp;
 using Microsoft.Extensions.Options;
+using Tracker.DebugHost.Capture;
 using Tracker.DebugHost.Vision;
 using Tracker.Diagnostics.Mcap;
 
@@ -26,6 +27,7 @@ public sealed class TrackerDiagnosticsLogReader
     private readonly Func<string, string, SearchOption, IEnumerable<string>> enumerateFiles;
     private readonly Func<string, FileAttributes> getFileAttributes;
     private readonly Func<string, IEnumerable<string>> enumerateDirectories;
+    private readonly Func<string, Stream> openMcap;
 
     /// <summary>
     /// キャプチャー sidecar の保存先と明示された診断ファイルのパスを使う reader を作る。
@@ -37,17 +39,19 @@ public sealed class TrackerDiagnosticsLogReader
     {
     }
 
-    /// <summary>列挙障害と MCAP 直接読取の独立性を確認する reader 境界。</summary>
+    /// <summary>診断ファイルの列挙と、選んだ MCAP を開く処理の境界。</summary>
     internal TrackerDiagnosticsLogReader(
         IOptions<VisionReceiverOptions> visionReceiverOptions,
         TrackerDiagnosticsOptions diagnosticsOptions,
         Func<string, string, SearchOption, IEnumerable<string>> enumerateFiles,
         Func<string, FileAttributes>? getFileAttributes = null,
-        Func<string, IEnumerable<string>>? enumerateDirectories = null)
+        Func<string, IEnumerable<string>>? enumerateDirectories = null,
+        Func<string, Stream>? openMcap = null)
     {
         packetCaptureOptions = visionReceiverOptions.Value.PacketCapture;
         this.diagnosticsOptions = diagnosticsOptions;
         this.enumerateFiles = enumerateFiles;
+        this.openMcap = openMcap ?? File.OpenRead;
         this.getFileAttributes = getFileAttributes ?? File.GetAttributes;
         this.enumerateDirectories = enumerateDirectories ??
             (directoryPath => Directory.EnumerateDirectories(directoryPath, "*", SearchOption.TopDirectoryOnly));
@@ -56,6 +60,7 @@ public sealed class TrackerDiagnosticsLogReader
     /// <summary>
     /// キャプチャー sidecar と明示パスから、表示できる診断ログファイルを更新日時の新しい順に返す。
     /// </summary>
+    /// <returns>更新日時の新しい順に並べたログ。録画先直下のMCAPも含みます。一覧ではファイルの内容を検証しません。</returns>
     public IReadOnlyList<TrackerDiagnosticsLogFile> ListFiles()
     {
         return ListFilesIsolated().Files;
@@ -68,6 +73,8 @@ public sealed class TrackerDiagnosticsLogReader
         var captureDirectoryPath = ResolveDirectoryPath(packetCaptureOptions.DirectoryPath);
         var diagnosticsDirectoryPath = ResolveDiagnosticsDirectoryPath();
         TryAddMcapFiles(files, diagnosticsDirectoryPath, warnings);
+        if (!string.Equals(Path.GetFullPath(captureDirectoryPath), Path.GetFullPath(diagnosticsDirectoryPath), PathComparison))
+            TryAddFiles(files, captureDirectoryPath, "*.mcap", "CaptureOn の録画", warnings, topOnly: true);
         TryAddFiles(files, captureDirectoryPath, $"*{DiagnosticsLogSuffix}", "CaptureOn の診断ログ", warnings);
         TryAddFiles(files, captureDirectoryPath, "tracker-diagnostics-*.log", "CaptureOn の診断ログ", warnings);
         try
@@ -97,6 +104,9 @@ public sealed class TrackerDiagnosticsLogReader
     /// <summary>
     /// 許可された診断ログファイルを読み、末尾側の最大件数をスナップショットとして返す。
     /// </summary>
+    /// <param name="fileName">許可されたログファイルのパス。相対パスはアプリの配置フォルダーを基準にします。</param>
+    /// <param name="maxEntries">従来の診断ログから返す末尾の最大件数。録画全体を再生するMCAPには適用しません。</param>
+    /// <returns>診断ログの項目、録画の再生情報、または読めなかった理由を含む結果。</returns>
     public TrackerDiagnosticsLogSnapshot ReadFile(string fileName, int maxEntries = 10_000)
     {
         var requestedPath = Path.GetFullPath(ResolveFilePath(fileName));
@@ -108,13 +118,10 @@ public sealed class TrackerDiagnosticsLogReader
 
         if (string.Equals(Path.GetExtension(requestedPath), ".mcap", StringComparison.OrdinalIgnoreCase))
         {
-            if (!IsConfiguredMcapPath(requestedPath) || !File.Exists(requestedPath))
-            {
-                return new TrackerDiagnosticsLogSnapshot(safeFileName, [], $"Log file '{safeFileName}' was not found.");
-            }
-
             try
             {
+                if (!IsConfiguredMcapPath(requestedPath) || !File.Exists(requestedPath))
+                    return new TrackerDiagnosticsLogSnapshot(safeFileName, [], $"Log file '{safeFileName}' was not found.");
                 return ReadMcapFile(requestedPath, safeFileName, maxEntries);
             }
             catch (Exception exception)
@@ -240,8 +247,15 @@ public sealed class TrackerDiagnosticsLogReader
             ? Path.Combine(AppContext.BaseDirectory, DefaultDiagnosticsDirectoryName)
             : ResolveDirectoryPath(diagnosticsOptions.DirectoryPath);
 
+    /// <summary>指定のファイルが設定済みのMCAP読み取り範囲にあるかを確認します。</summary>
+    /// <param name="requestedPath">要求された完全パス。</param>
+    /// <returns>設定で認められた読み取り範囲内なら真。</returns>
     private bool IsConfiguredMcapPath(string requestedPath)
     {
+        var captureDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ResolveDirectoryPath(packetCaptureOptions.DirectoryPath)));
+        if (string.Equals(Path.GetDirectoryName(requestedPath), captureDirectory, PathComparison) &&
+            File.Exists(requestedPath) && (File.GetAttributes(requestedPath) & FileAttributes.ReparsePoint) == 0 &&
+            (File.GetAttributes(captureDirectory) & FileAttributes.ReparsePoint) == 0) return true;
         var diagnosticsDirectory = Path.GetFullPath(ResolveDiagnosticsDirectoryPath());
         var relativePath = Path.GetRelativePath(diagnosticsDirectory, requestedPath);
         if (!Path.IsPathRooted(relativePath) &&
@@ -262,17 +276,26 @@ public sealed class TrackerDiagnosticsLogReader
         return string.Equals(requestedPath, explicitPath, comparison);
     }
 
+    /// <summary>実行環境のパス比較規則を取得します。</summary>
+    /// <value>Windowsでは大文字と小文字を区別せず、それ以外では区別します。</value>
+    private static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>指定した場所から未確定ファイルを除いて診断ファイルを列挙します。</summary>
+    /// <param name="files">ファイル情報を格納する一覧。</param>
+    /// <param name="directoryPath">列挙するディレクトリ。</param>
+    /// <param name="searchPattern">対象ファイルの検索パターン。</param>
+    /// <param name="topOnly">直下のファイルに限定する場合は真。</param>
     private void AddFiles(
         IDictionary<string, TrackerDiagnosticsLogFile> files,
         string directoryPath,
-        string searchPattern)
+        string searchPattern, bool topOnly = false)
     {
         if (!TryGetDirectoryAttributes(directoryPath, out _))
         {
             return;
         }
 
-        foreach (var path in enumerateFiles(directoryPath, searchPattern, SearchOption.AllDirectories))
+        foreach (var path in enumerateFiles(directoryPath, searchPattern, topOnly ? SearchOption.TopDirectoryOnly : SearchOption.AllDirectories))
         {
             if (!IsIncompleteFile(path))
             {
@@ -395,16 +418,23 @@ public sealed class TrackerDiagnosticsLogReader
         }
     }
 
+    /// <summary>任意の保存先を列挙し、アクセス障害は警告として残します。</summary>
+    /// <param name="files">取得したファイル情報の格納先。</param>
+    /// <param name="directoryPath">列挙するディレクトリ。</param>
+    /// <param name="searchPattern">対象ファイルの検索パターン。</param>
+    /// <param name="sourceName">警告に表示する保存先の種別。</param>
+    /// <param name="warnings">列挙時の警告を保持する先。</param>
+    /// <param name="topOnly">直下だけを確認する場合は真。</param>
     private void TryAddFiles(
         IDictionary<string, TrackerDiagnosticsLogFile> files,
         string directoryPath,
         string searchPattern,
         string sourceName,
-        ICollection<string> warnings)
+        ICollection<string> warnings, bool topOnly = false)
     {
         try
         {
-            AddFiles(files, directoryPath, searchPattern);
+            AddFiles(files, directoryPath, searchPattern, topOnly);
         }
         catch (Exception exception) when (IsMissingPathException(exception))
         {
@@ -547,8 +577,24 @@ public sealed class TrackerDiagnosticsLogReader
         }
     }
 
-    private static TrackerDiagnosticsLogSnapshot ReadMcapFile(string path, string safeFileName, int maxEntries)
+    /// <summary>手動録画と通常診断のMCAPを区別して読み込みます。</summary>
+    /// <param name="path">検査対象のファイルパス。</param>
+    /// <param name="safeFileName">結果に表示するファイル名。</param>
+    /// <param name="maxEntries">通常診断で返す最大行数。</param>
+    /// <returns>検査した手動録画または診断行。</returns>
+    private TrackerDiagnosticsLogSnapshot ReadMcapFile(string path, string safeFileName, int maxEntries)
     {
+        using (var input = openMcap(path))
+        {
+            // ここでは経路だけを選び、再生する内容のチャンネル構成は厳密走査で確かめる。
+            if (McapReaderFactory.ReadChannels(input, leaveOpen: true)
+                .Any(c => c.Topic.StartsWith(DebugCaptureArchive.Prefix, StringComparison.Ordinal)))
+            {
+                input.Position = 0;
+                return new TrackerDiagnosticsLogSnapshot(safeFileName, [], null) { Capture = DebugCaptureReplay.Read(input) };
+            }
+        }
+
         var entries = new List<TrackerDiagnosticsLogEntry>();
         var skippedMessageCount = 0;
         var messageNumber = 0;
@@ -829,12 +875,22 @@ internal sealed record TrackerDiagnosticsLogListing(
 /// <summary>
 /// 診断ログファイルの読み取り結果と、読み飛ばし・省略件数。
 /// </summary>
+/// <param name="FileName">読み取り結果に表示するファイル名。ディレクトリは含みません。</param>
+/// <param name="Entries">取得した診断項目。録画の再生情報を読み込んだ場合は空です。</param>
+/// <param name="Error">読み取りに失敗した理由。失敗がなければ <see langword="null"/>。</param>
+/// <param name="SkippedLineCount">読み取れなかった診断項目の件数。</param>
+/// <param name="OmittedEntryCount">読み取りに成功した項目のうち、表示件数の上限により省いた件数。</param>
 public sealed record TrackerDiagnosticsLogSnapshot(
     string FileName,
     IReadOnlyList<TrackerDiagnosticsLogEntry> Entries,
     string? Error,
     int SkippedLineCount = 0,
-    int OmittedEntryCount = 0);
+    int OmittedEntryCount = 0)
+{
+    /// <summary>終端まで検証した単一の手動録画。</summary>
+    /// <value>ホスト診断または読取失敗の場合は null。</value>
+    internal DebugCaptureReplay? Capture { get; init; }
+}
 
 /// <summary>
 /// 診断ログ1行から読み取った元の検出情報と追跡出力の比較情報。

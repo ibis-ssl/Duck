@@ -13,6 +13,7 @@ internal static class TrackerRuntimeResolvedOptionsComparer
         TrackerRuntimeResolvedOptions right)
     {
         return left.Enabled == right.Enabled
+            && left.SelectedWorld == right.SelectedWorld
             && left.EngineSettings.ProfileName == right.EngineSettings.ProfileName
             && left.EngineSettings.RobotTrackingMode == right.EngineSettings.RobotTrackingMode
             && left.EngineSettings.ErForceNearbyIdRejection == right.EngineSettings.ErForceNearbyIdRejection

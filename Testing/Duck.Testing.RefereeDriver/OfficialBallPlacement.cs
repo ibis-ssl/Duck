@@ -36,6 +36,12 @@ internal static class OfficialBallPlacement
         placementX = 0;
         placementY = 0;
         expectedRestartTeam = null;
+        if (!udp.HasBlueScore || !udp.HasYellowScore)
+        {
+            reason = "The referee packet did not contain both scores for official ball placement.";
+            return false;
+        }
+
         if (!IsObservedOfficialPlacement(udp, api, expectedTeam, out var observedX, out var observedY,
                 out var observedRestartTeam, out reason))
             return false;

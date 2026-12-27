@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Tracker.CaptureReplay" />
+    <InternalsVisibleTo Include="Tracker.RuntimeHost" />
     <PackageReference Include="Google.Protobuf" />
     <ProjectReference Include="..\..\SslProto\SslProto.csproj" />
   </ItemGroup>

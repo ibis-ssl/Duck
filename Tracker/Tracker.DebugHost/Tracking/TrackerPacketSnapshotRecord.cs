@@ -171,7 +171,7 @@ public sealed record TrackerPacketSnapshotSemanticSummary(
                 XMm: ToMillimeters(ball.Pos?.X ?? 0),
                 YMm: ToMillimeters(ball.Pos?.Y ?? 0),
                 ZMm: ToMillimeters(ball.Pos?.Z ?? 0),
-                Visibility: ball.Visibility))
+                Visibility: ball.Visibility) { VisibilityProvided = ball.HasVisibility ? null : false })
             .ToArray() ?? [];
         var robots = frame?.Robots
             .Select(robot => new TrackerPacketSnapshotRobotSummary(
@@ -180,7 +180,7 @@ public sealed record TrackerPacketSnapshotSemanticSummary(
                 XMm: ToMillimeters(robot.Pos?.X ?? 0),
                 YMm: ToMillimeters(robot.Pos?.Y ?? 0),
                 OrientationRad: robot.Orientation,
-                Visibility: robot.Visibility))
+                Visibility: robot.Visibility) { VisibilityProvided = robot.HasVisibility ? null : false })
             .ToArray() ?? [];
 
         return new TrackerPacketSnapshotSemanticSummary(
@@ -242,7 +242,12 @@ public sealed record TrackerPacketSnapshotBallSummary(
     double XMm,
     double YMm,
     double ZMm,
-    float Visibility);
+    float Visibility)
+{
+    /// <summary>未提供の場合のみfalse。旧summaryと提供済みの値は既存表現。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VisibilityProvided { get; init; }
+}
 
 /// <summary>
 /// raw tracker packet の robot 代表位置 summary。
@@ -253,4 +258,9 @@ public sealed record TrackerPacketSnapshotRobotSummary(
     double XMm,
     double YMm,
     float OrientationRad,
-    float Visibility);
+    float Visibility)
+{
+    /// <summary>未提供の場合のみfalse。旧summaryと提供済みの値は既存表現。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VisibilityProvided { get; init; }
+}

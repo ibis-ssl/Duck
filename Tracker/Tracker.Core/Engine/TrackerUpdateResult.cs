@@ -30,6 +30,9 @@ public sealed class TrackerEngineDiagnostics
     /// late cutoff 以下の event timestamp として破棄した packet 数。
     /// </summary>
     public int LatePacketDropCount { get; init; }
+
+    /// <summary>選択世界への受信登録結果。通常世界ではnull。</summary>
+    public SelectedInputResult? SelectedInput { get; init; }
 }
 
 /// <summary>

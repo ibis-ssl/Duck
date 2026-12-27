@@ -555,6 +555,85 @@ public sealed class AppHostApplicationModelTests
         AssertWaits(duck, (simulator, WaitType.WaitUntilStarted));
     }
 
+    /// <summary>Windows 標準試合と別の AppHost 起動モードを同時に指定できないことを確認します。</summary>
+    /// <param name="otherModeKey">標準試合以外のモードを選ぶための設定名です。</param>
+    /// <returns>非同期の検証処理を表すタスクです。</returns>
+    [Theory]
+    [InlineData("Testing:NamespaceProbe:GenerateModel")]
+    [InlineData("Testing:RuntimeHostOnly")]
+    [InlineData("Testing:VisionSimulationOnly")]
+    [InlineData("Testing:GameControllerVisionOnly")]
+    [InlineData("Testing:OwnedReconfiguration:Enabled")]
+    [InlineData("Testing:DebugHost:ReplayOnly")]
+    public async Task WindowsStandardMatchRejectsAlternateAppHostMode(string otherModeKey)
+    {
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            using var appHost = await CreateAppHostAsync(
+                "--Testing:WindowsMatch:StandardMatch=true",
+                "--Testing:WindowsMatch:ResultDirectory=unused",
+                "--Testing:RuntimeHostOnWindows=true",
+                $"--{otherModeKey}=true");
+        });
+
+        Assert.Contains("--play-match", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(otherModeKey, exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>共通形式の標準試合で使う固定 UDP ポートと Simulator の入口の重複を起動前に拒否します。</summary>
+    /// <param name="port">Simulator の入口として指定する UDP ポートです。</param>
+    /// <returns>非同期の検証処理を表すタスクです。</returns>
+    [Theory]
+    [InlineData(12400)]
+    [InlineData(12350)]
+    [InlineData(39111)]
+    [InlineData(10010)]
+    [InlineData(10011)]
+    [InlineData(11011)]
+    [InlineData(11012)]
+    [InlineData(11033)]
+    [InlineData(50200)]
+    [InlineData(50211)]
+    [InlineData(50300)]
+    [InlineData(50311)]
+    [InlineData(50400)]
+    [InlineData(50401)]
+    [InlineData(50411)]
+    [InlineData(12360)]
+    [InlineData(12371)]
+    [InlineData(50900)]
+    [InlineData(50911)]
+    public async Task Common128RejectsMatchPortOverlap(int port)
+    {
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateAppHostAsync(
+            "--Testing:WindowsMatch:StandardMatch=true",
+            "--Testing:WindowsMatch:ResultDirectory=unused",
+            "--Testing:RuntimeHostOnWindows=true",
+            "--Testing:Crane:Planner=visibility_graph",
+            $"--Testing:Simulator:IbisPort={port}"));
+        Assert.Contains("Testing:Simulator:IbisPort overlaps", error.Message);
+    }
+
+    /// <summary>共通形式では固定 UDP 契約だけを予約し、Windows だけで使うポートや TCP は予約しません。</summary>
+    [Fact]
+    public void Common128RejectsOnlyFixedMatchUdpPorts()
+    {
+        var previousHost = new HashSet<int> { 10020, 11003, 11010, 12345, 10300, 10301, 10302 };
+        previousHost.UnionWith(Enumerable.Range(50100, 11));
+        var common = new HashSet<int> { 10010, 10011, 10020, 10300, 10301, 10302, 11003, 11010, 11011, 11012, 11033, 12350, 39111 };
+        common.UnionWith(Enumerable.Range(50100, 11));
+        common.UnionWith(Enumerable.Range(12400, 11));
+        foreach (var first in new[] { 12360, 50200, 50300, 50400, 50900 })
+            common.UnionWith(Enumerable.Range(first, 12));
+
+        foreach (var port in Enumerable.Range(1, 65535))
+        {
+            Assert.Equal(common.Contains(port), AppHostEffectiveSettings.IsReservedSimulatorPort(port, hostNetwork: false, standardWindowsMatch: true));
+            Assert.False(AppHostEffectiveSettings.IsReservedSimulatorPort(port, hostNetwork: false, standardWindowsMatch: false));
+            Assert.Equal(previousHost.Contains(port), AppHostEffectiveSettings.IsReservedSimulatorPort(port, hostNetwork: true, standardWindowsMatch: false));
+        }
+    }
+
     /// <summary>Game Controller 付き Vision モードが標準構成と同じ既定の所有ロックを使い、二重起動を防ぐことを確認します。</summary>
     /// <returns>非同期の検証処理を表すタスクです。</returns>
     [Fact]

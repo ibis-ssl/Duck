@@ -40,6 +40,10 @@
     {
         <div class="diagnostics-alert">@snapshot.Error</div>
     }
+    else if (snapshot?.Capture is { } recording)
+    {
+        <DebugCaptureReplayView @key="recording" Recording="recording" />
+    }
     else if (logFiles.Count == 0)
     {
         <div class="diagnostics-alert">No tracker diagnostics logs found.</div>

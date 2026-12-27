@@ -36,8 +36,11 @@ if [[ "$actual_version" != "$expected_version" ]]; then
 fi
 
 export ASPNETCORE_ENVIRONMENT=Development
-export Tracker__Enabled=true
+export Tracker__Enabled=false
 export Tracker__PublishUdp=false
+export Tracker__Receive__Enabled=true
+export Tracker__Receive__MulticastAddress=127.0.0.1
+export Tracker__Receive__Port=11012
 export VisionReceiver__MulticastAddress=127.0.0.1
 export VisionReceiver__Port=12020
 export VisionReceiver__Profiles__sim__MulticastAddress=127.0.0.1
@@ -46,7 +49,7 @@ export VisionReceiver__Profiles__fast__MulticastAddress=127.0.0.1
 export VisionReceiver__Profiles__fast__Port=12020
 export VisionReceiver__Profiles__default__MulticastAddress=127.0.0.1
 export VisionReceiver__Profiles__default__Port=12020
-export VisionReceiver__PacketCapture__DirectoryPath=/workspace/.duck-env/packet-captures
+export VisionReceiver__PacketCapture__DirectoryPath="$CODEX_CLOUD_TOOLS_HOME/packet-captures"
 
 exec dotnet run --project Tracker/Tracker.DebugHost --no-build --no-restore \
   --no-launch-profile -- --urls http://127.0.0.1:5289

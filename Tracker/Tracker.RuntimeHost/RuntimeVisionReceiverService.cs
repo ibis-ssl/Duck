@@ -55,6 +55,7 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         executionFailure.RunServiceAsync(RunAsync, stoppingToken);
 
+    /// <summary>UDPを受信し、選択時の受信単調時刻を直後に採取する。</summary>
     private async Task RunAsync(CancellationToken stoppingToken)
     {
         var receiverOptions = options.Value;
@@ -104,16 +105,18 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
                     try
                     {
                         var result = await udpClient.ReceiveAsync(stoppingToken);
+                        var selectedTimestamp = packetBuffer.SelectedWorld ? packetBuffer.Clock.GetTimestamp() : (long?)null;
+                        var selectedUtc = packetBuffer.SelectedWorld ? packetBuffer.Clock.GetUtcNow() : (DateTimeOffset?)null;
                         var attempt = diagnostics.BeginReceive();
                         recordingSession.RunAtAdmissionBoundary(() => ProcessDatagram(
                             result.Buffer,
-                            DateTimeOffset.UtcNow,
+                            selectedUtc ?? DateTimeOffset.UtcNow,
                             packetBuffer,
                             diagnostics,
                             logger,
                             attempt,
                             result.RemoteEndPoint.ToString(),
-                            recordingSession));
+                            recordingSession, selectedTimestamp));
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                     {
@@ -156,6 +159,7 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
         }
     }
 
+    /// <summary>録画admission境界で原UDP入力を処理する。</summary>
     internal static bool ProcessDatagram(
         byte[] payload,
         DateTimeOffset receivedAt,
@@ -164,19 +168,22 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
         ILogger logger,
         ServiceReceiveDiagnostics.ReceiveAttempt? attempt = null,
         string? remoteEndpoint = null,
-        RuntimeMatchRecordingSession? recordingSession = null)
+        RuntimeMatchRecordingSession? recordingSession = null,
+        long? receivedTimestamp = null)
     {
+        if (packetBuffer.SelectedWorld) receivedTimestamp ??= packetBuffer.Clock.GetTimestamp();
         if (recordingSession is null)
         {
-            return ProcessDatagramCore(payload, receivedAt, packetBuffer, diagnostics, logger, attempt, remoteEndpoint, null);
+            return ProcessDatagramCore(payload, receivedAt, packetBuffer, diagnostics, logger, attempt, remoteEndpoint, null, receivedTimestamp);
         }
 
         var accepted = false;
         recordingSession.RunAtAdmissionBoundary(() =>
-            accepted = ProcessDatagramCore(payload, receivedAt, packetBuffer, diagnostics, logger, attempt, remoteEndpoint, recordingSession));
+            accepted = ProcessDatagramCore(payload, receivedAt, packetBuffer, diagnostics, logger, attempt, remoteEndpoint, recordingSession, receivedTimestamp));
         return accepted;
     }
 
+    /// <summary>原入力を保存・復号し、起動時の追跡方式に対応する待ち行列へ登録する。</summary>
     private static bool ProcessDatagramCore(
         byte[] payload,
         DateTimeOffset receivedAt,
@@ -185,7 +192,8 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
         ILogger logger,
         ServiceReceiveDiagnostics.ReceiveAttempt? attempt,
         string? remoteEndpoint,
-        RuntimeMatchRecordingSession? recordingSession)
+        RuntimeMatchRecordingSession? recordingSession,
+        long? receivedTimestamp)
     {
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentNullException.ThrowIfNull(packetBuffer);
@@ -196,10 +204,18 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
         var recordingPacket = recordingSession?.WriteRaw(
             payload,
             receivedAt,
-            string.IsNullOrWhiteSpace(remoteEndpoint) ? "unknown" : remoteEndpoint);
+            string.IsNullOrWhiteSpace(remoteEndpoint) ? "unknown" : remoteEndpoint, receivedTimestamp);
         try
         {
             var packet = SSL_WrapperPacket.Parser.ParseFrom(payload);
+            if (packetBuffer.SelectedWorld)
+            {
+                var dropped = packetBuffer.StoreSelectedPacket(packet, receivedAt, recordingPacket, receivedTimestamp!.Value);
+                foreach (var item in dropped)
+                    recordingSession?.WriteUntracked(item.RecordingPacket, true, "erforce-queue-capacity-exceeded", item.ReceivedAt);
+                diagnostics.RecordPacketReceived(attempt, packet.Detection is not null, remoteEndpoint);
+                return true;
+            }
             var replacedPacket = packetBuffer.StorePacket(packet, receivedAt, recordingPacket);
             if (replacedPacket?.RecordingPacket is { } replacedRecordingPacket)
             {

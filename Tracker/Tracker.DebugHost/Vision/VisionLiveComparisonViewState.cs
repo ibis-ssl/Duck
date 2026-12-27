@@ -760,6 +760,7 @@ public sealed class VisionLiveComparisonSnapshotComposer
         return DisambiguateThirdPartyTrackerLabels(snapshots);
     }
 
+    /// <summary>外部Trackerの公式値を、未提供可視性の区別を保って表示座標へ変換する。</summary>
     private static VisionLiveComparisonThirdPartyTrackerSnapshot CreateThirdPartyTrackerSnapshot(
         ExternalTrackerReadSideSnapshot snapshot)
     {
@@ -783,12 +784,11 @@ public sealed class VisionLiveComparisonSnapshotComposer
             packet,
             snapshot.SourceRole,
             sourceLabel);
-        var balls = summary.Balls.Select(ball => new SSL_DetectionBall
+        var balls = summary.Balls.Select(ball =>
         {
-            Confidence = ball.Visibility,
-            X = (float)ball.XMm,
-            Y = (float)ball.YMm,
-            Z = (float)ball.ZMm,
+            var display = new SSL_DetectionBall { X = (float)ball.XMm, Y = (float)ball.YMm, Z = (float)ball.ZMm };
+            if (ball.VisibilityProvided != false) display.Confidence = ball.Visibility;
+            return display;
         }).ToArray();
         var robotsYellow = summary.Robots
             .Where(robot => string.Equals(robot.Team, Team.Yellow.ToString(), StringComparison.OrdinalIgnoreCase))
@@ -837,15 +837,14 @@ public sealed class VisionLiveComparisonSnapshotComposer
             .ToArray();
     }
 
+    /// <summary>外部機体の表示座標と可視性を変換する。</summary>
     private static SSL_DetectionRobot CreateRobot(TrackerPacketSnapshotRobotSummary robot)
     {
-        return new SSL_DetectionRobot
+        var display = new SSL_DetectionRobot
         {
-            Confidence = robot.Visibility,
-            RobotId = robot.RobotId,
-            X = (float)robot.XMm,
-            Y = (float)robot.YMm,
-            Orientation = robot.OrientationRad,
+            RobotId = robot.RobotId, X = (float)robot.XMm, Y = (float)robot.YMm, Orientation = robot.OrientationRad,
         };
+        if (robot.VisibilityProvided != false) display.Confidence = robot.Visibility;
+        return display;
     }
 }

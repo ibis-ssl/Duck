@@ -469,9 +469,15 @@ public sealed class SimulatorBallPlacementFixtureTests
         }
     }
 
-    /// <summary>公式の指定位置へ1回だけ送り、直接フリーキックに進むと配置の確認と再開の進行を記録することを確認します。</summary>
-    [Fact]
-    public async Task SendsOfficialBallPlacementToMatchedDesignatedPositionOnceAndConfirmsDirectRestart()
+    /// <summary>明示された得点と指定位置が一致する場合だけ公式配置を送り、直接フリーキックへの進行を記録します。</summary>
+    [Theory]
+    [InlineData("complete", 0u, 0u)]
+    [InlineData("complete", 3u, 2u)]
+    [InlineData("missing_blue_score", 0u, 0u)]
+    [InlineData("missing_yellow_score", 0u, 0u)]
+    [InlineData("mismatched_position", 0u, 0u)]
+    public async Task SendsOfficialBallPlacementToMatchedDesignatedPositionOnceAndConfirmsDirectRestart(
+        string scenario, uint blueScore, uint yellowScore)
     {
         var now = DateTimeOffset.UtcNow;
         var simulatorIdentity = new MatchParticipantResourceEvidence(
@@ -483,27 +489,35 @@ public sealed class SimulatorBallPlacementFixtureTests
             [new("BALL_PLACEMENT_CANCEL", "UNKNOWN", "READY_MANUAL", false),
              new("BALL_PLACEMENT_COMPLETE", "UNKNOWN", "READY_MANUAL", false),
              new("BALL_PLACEMENT_FAIL", "UNKNOWN", "READY_MANUAL", false)],
-            "DIRECT", "BLUE", 0, 0, 2.5f, -1.25f);
+            "DIRECT", "BLUE", blueScore, yellowScore, 2.5f, -1.25f);
         var directState = new GameControllerContinuationState(
             "Direct", "FreeKick", "NORMAL_FIRST_HALF", TimeSpan.FromSeconds(-1), [],
-            "NORMAL_START", "UNKNOWN", 0, 0, 2.5f, -1.25f);
+            "NORMAL_START", "UNKNOWN", blueScore, yellowScore, 2.5f, -1.25f);
         var driver = new RefereeDriverFixture(new EmptyRefereeSource(),
             new SequenceControlClient(actionState, directState));
         var fixture = new SimulatorBallPlacementFixture(driver, readiness, sender, simulatorIdentity,
             new RefereeCommandSnapshot(Referee.Types.Command.NormalStart, 3,
-                Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 0, YellowScore: 0));
+                Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: blueScore, YellowScore: yellowScore));
         var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 4,
             Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 400,
-            NextCommand: Referee.Types.Command.DirectFreeBlue,
-            DesignatedPositionX: 2500, DesignatedPositionY: -1250);
+            BlueScore: blueScore, YellowScore: yellowScore, NextCommand: Referee.Types.Command.DirectFreeBlue,
+            DesignatedPositionX: 2500, DesignatedPositionY: -1250, HasBlueTeamInfo: true, HasYellowTeamInfo: true,
+            HasBlueScore: scenario != "missing_blue_score", HasYellowScore: scenario != "missing_yellow_score");
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
             GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF",
-            NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
-            PlacementX: 2.5f, PlacementY: -1.25f, CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW");
+            NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: blueScore, YellowScore: yellowScore,
+            PlacementX: scenario == "mismatched_position" ? 2.6f : 2.5f, PlacementY: -1.25f,
+            CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW");
 
         var observation = new RefereeLifecycleObservation(10, udp, "BallPlacement", "BallPlacement",
             "NORMAL_FIRST_HALF", null, api);
         await fixture.ObserveAsync(observation, CancellationToken.None);
+        if (scenario != "complete")
+        {
+            Assert.Empty(sender.Placements);
+            Assert.Equal("not_sent", Assert.Single(fixture.Events).Status);
+            return;
+        }
 
         var placement = Assert.Single(sender.Placements);
         Assert.Equal(2.5f, placement.X);
@@ -523,20 +537,20 @@ public sealed class SimulatorBallPlacementFixtureTests
         var prematureKickoffUdp = new RefereeCommandSnapshot(
             Referee.Types.Command.PrepareKickoffBlue, 5,
             Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 450,
-            BlueScore: 0, YellowScore: 0, NextCommand: Referee.Types.Command.NormalStart);
+            BlueScore: blueScore, YellowScore: yellowScore, NextCommand: Referee.Types.Command.NormalStart);
         var prematureKickoffApi = new GameControllerMatchSnapshot(GameControllerCommandKind.Kickoff,
             GameControllerMatchPhase.Kickoff, "NORMAL_FIRST_HALF", NextCommand: "NORMAL_START",
-            NextCommandForTeam: "UNKNOWN", BlueScore: 0, YellowScore: 0,
+            NextCommandForTeam: "UNKNOWN", BlueScore: blueScore, YellowScore: yellowScore,
             CommandForTeam: "BLUE", PhaseForTeam: "BLUE");
         await fixture.ObserveAsync(new(11, prematureKickoffUdp, "Kickoff", "Kickoff",
             "NORMAL_FIRST_HALF", null, prematureKickoffApi), CancellationToken.None);
         Assert.Equal("sent_unconfirmed", Assert.Single(fixture.Events).Status);
 
         var directUdp = new RefereeCommandSnapshot(Referee.Types.Command.DirectFreeBlue, 6,
-            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 500, BlueScore: 0, YellowScore: 0);
+            Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 500, BlueScore: blueScore, YellowScore: yellowScore);
         var directApi = new GameControllerMatchSnapshot(GameControllerCommandKind.Direct,
             GameControllerMatchPhase.FreeKick, "NORMAL_FIRST_HALF", NextCommand: "NORMAL_START",
-            NextCommandForTeam: "UNKNOWN", BlueScore: 0, YellowScore: 0,
+            NextCommandForTeam: "UNKNOWN", BlueScore: blueScore, YellowScore: yellowScore,
             CommandForTeam: "BLUE", PhaseForTeam: "BLUE");
         await fixture.ObserveAsync(new(12, directUdp, "Direct", "FreeKick", "NORMAL_FIRST_HALF", null,
             directApi), CancellationToken.None);
@@ -573,7 +587,8 @@ public sealed class SimulatorBallPlacementFixtureTests
         var firstUdp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 4,
             Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 4_000,
             NextCommand: Referee.Types.Command.DirectFreeBlue,
-            DesignatedPositionX: 0, DesignatedPositionY: 0);
+            DesignatedPositionX: 0, DesignatedPositionY: 0, HasBlueTeamInfo: true, HasYellowTeamInfo: true,
+            HasBlueScore: true, HasYellowScore: true);
         var firstApi = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
             GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF",
             NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
@@ -594,7 +609,8 @@ public sealed class SimulatorBallPlacementFixtureTests
         var secondUdp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 8,
             Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 8_000,
             NextCommand: Referee.Types.Command.DirectFreeBlue,
-            DesignatedPositionX: -1500, DesignatedPositionY: -2500);
+            DesignatedPositionX: -1500, DesignatedPositionY: -2500, HasBlueTeamInfo: true, HasYellowTeamInfo: true,
+            HasBlueScore: true, HasYellowScore: true);
         var secondApi = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
             GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF",
             NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
@@ -635,7 +651,8 @@ public sealed class SimulatorBallPlacementFixtureTests
             new(Referee.Types.Command.NormalStart, 3, Stage: Referee.Types.Stage.NormalFirstHalf));
         var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 4,
             Stage: Referee.Types.Stage.NormalFirstHalf, PacketTimestamp: 4000,
-            NextCommand: Referee.Types.Command.DirectFreeBlue, DesignatedPositionX: 0, DesignatedPositionY: 0);
+            NextCommand: Referee.Types.Command.DirectFreeBlue, DesignatedPositionX: 0, DesignatedPositionY: 0,
+            HasBlueTeamInfo: true, HasYellowTeamInfo: true, HasBlueScore: true, HasYellowScore: true);
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
             GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF", NextCommand: "DIRECT",
             NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
@@ -701,7 +718,8 @@ public sealed class SimulatorBallPlacementFixtureTests
         var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementBlue, 4,
             Stage: Referee.Types.Stage.NormalSecondHalf, PacketTimestamp: 4000,
             NextCommand: scenario == "different_udp_next" ? Referee.Types.Command.DirectFreeBlue : Referee.Types.Command.ForceStart,
-            DesignatedPositionX: -1500, DesignatedPositionY: 2500);
+            DesignatedPositionX: -1500, DesignatedPositionY: 2500, HasBlueTeamInfo: true, HasYellowTeamInfo: true,
+            HasBlueScore: true, HasYellowScore: true);
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
             GameControllerMatchPhase.BallPlacement, "NORMAL_SECOND_HALF", NextCommand: "FORCE_START",
             NextCommandForTeam: scenario == "assigned_team" ? "BLUE" : "UNKNOWN", BlueScore: 0, YellowScore: 0,
@@ -730,12 +748,13 @@ public sealed class SimulatorBallPlacementFixtureTests
     {
         var udp = new RefereeCommandSnapshot(Referee.Types.Command.BallPlacementYellow, 4,
             Stage: Referee.Types.Stage.NormalFirstHalf, BlueScore: 0, YellowScore: 0,
-            DesignatedPositionX: 2500, DesignatedPositionY: -1250);
+            DesignatedPositionX: 2500, DesignatedPositionY: -1250, HasBlueTeamInfo: true, HasYellowTeamInfo: true,
+            HasBlueScore: true, HasYellowScore: true);
         var api = new GameControllerMatchSnapshot(GameControllerCommandKind.BallPlacement,
             GameControllerMatchPhase.BallPlacement, "NORMAL_FIRST_HALF",
             NextCommand: "DIRECT", NextCommandForTeam: "BLUE", BlueScore: 0, YellowScore: 0,
             PlacementX: 2.5f, PlacementY: -1.25f,
-            CommandForTeam: "YELLOW");
+            CommandForTeam: "YELLOW", PhaseForTeam: "YELLOW");
         var continuation = new GameControllerContinuationState(
             "BallPlacement", "BallPlacement", "NORMAL_FIRST_HALF", null,
             [new("BALL_PLACEMENT_CANCEL", "UNKNOWN", "READY_MANUAL", false)],
@@ -743,6 +762,8 @@ public sealed class SimulatorBallPlacementFixtureTests
             BlueScore: 0, YellowScore: 0, PlacementX: 2.5f, PlacementY: -1.25f);
         udp = udp with { NextCommand = Referee.Types.Command.DirectFreeBlue };
 
+        Assert.True(SimulatorBallPlacementFixture.IsEligibleOfficialPlacement(
+            udp, api, continuation, "YELLOW", out _, out _, out _, out _));
         Assert.False(SimulatorBallPlacementFixture.IsEligibleOfficialPlacement(
             udp with { Command = Referee.Types.Command.BallPlacementBlue }, api, continuation,
             "YELLOW", out _, out _, out _, out _));

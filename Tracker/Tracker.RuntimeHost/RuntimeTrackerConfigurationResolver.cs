@@ -20,7 +20,17 @@ public static class RuntimeTrackerConfigurationResolver
     /// <exception cref="InvalidOperationException">プロファイルまたはロボット追跡方式が不正な場合。</exception>
     public static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options) => Resolve(options, null);
 
-    internal static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options, TrackerObservationRegion? region)
+    /// <summary>過去の通常録画と固定研究用の旧エンジン設定を復元する。製品起動には使用しない。</summary>
+    public static TrackerRuntimeResolvedOptions ResolveHistorical(RuntimeTrackerOptions options) => ResolveHistorical(options, null);
+
+    /// <summary>過去の通常録画の旧観測領域を含むエンジン設定を復元する。</summary>
+    internal static TrackerRuntimeResolvedOptions ResolveHistorical(RuntimeTrackerOptions options, TrackerObservationRegion? region) => ResolveCore(options, region, historical: true);
+
+    /// <summary>有効プロファイルと起動時の追跡世界をCoreの解決済み設定へ変換する。</summary>
+    internal static TrackerRuntimeResolvedOptions Resolve(RuntimeTrackerOptions options, TrackerObservationRegion? region) => ResolveCore(options, region, historical: false);
+
+    /// <summary>現在の物理モデルか、過去録画のための旧設定を解決する。</summary>
+    private static TrackerRuntimeResolvedOptions ResolveCore(RuntimeTrackerOptions options, TrackerObservationRegion? region, bool historical)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -28,10 +38,12 @@ public static class RuntimeTrackerConfigurationResolver
             ? "default"
             : options.ActiveProfileName;
         var profile = ResolveProfile(options, profileName);
+        var selectedModel = historical ? null : ResolveSelectedModel(profileName, profile);
 
         return new TrackerRuntimeResolvedOptions
         {
             Enabled = options.Enabled,
+            SelectedWorld = selectedModel,
             EngineSettings = new TrackerEngineSettings
             {
                 ProfileName = profileName,
@@ -64,6 +76,19 @@ public static class RuntimeTrackerConfigurationResolver
                 Uuid = options.Uuid,
             },
         };
+    }
+
+    /// <summary>固定原典の配布値を既定とし、指定があるときは3係数全てを検証する。</summary>
+    private static ErForceBallModel ResolveSelectedModel(string profileName, RuntimeTrackerProfileOptions profile)
+    {
+        if (profile.ErForceBallModel is null)
+            return string.Equals(profileName, "sim", StringComparison.OrdinalIgnoreCase)
+                ? new ErForceBallModel(.35, .71, .57) : new ErForceBallModel(.26, .69, .43);
+        if (profile.ErForceBallModel is not { RollingDeceleration: double rolling, XyDamping: double xy, ZDamping: double z })
+            throw new InvalidOperationException("球モデルを指定する場合は3係数全てを指定してください。");
+        var model = new ErForceBallModel(rolling, xy, z);
+        model.Validate();
+        return model;
     }
 
     // 再読込対象の RuntimeTrackerOptions とは分け、起動時の矩形だけを全プロファイルで使う。

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="820" viewBox="0 0 1100 820">
+ <rect width="1100" height="820" fill="#f5f7fb"/>
+ <style>text{font-family:"Noto Sans CJK JP","sans-serif";fill:#18283c}.title{font-size:29px;font-weight:bold}.head{font-size:22px;font-weight:bold}.body{font-size:16px}.small{font-size:14px}.muted{fill:#526478}.white{fill:white}.pill{font-size:19px;font-weight:bold}</style>
+ <text class="title" x="38" y="53">同じ実周期か、通常の10ms周期か</text>
+ <text class="body muted" x="38" y="79">JO2026 5窓・固定ER-Forceとの比較、診断3係数0</text>
+ <rect x="30" y="104" width="510" height="330" rx="16" fill="white" stroke="#c7d5e4"/>
+ <text class="head" x="53" y="141">最大位置差（p10）</text>
+ <text class="small muted" x="53" y="169">球の平面位置差、mm</text>
+ <line x1="215" y1="195" x2="215" y2="333" stroke="#8a9cb1"/>
+ <rect x="215" y="199" width="268" height="32" rx="5" fill="#8dacc5"/>
+ <text class="small" x="54" y="220">元の受信10ms</text><text class="body" x="489" y="222">69.19</text>
+ <rect x="215" y="251" width="272" height="32" rx="5" fill="#d87937"/>
+ <text class="small" x="54" y="273">公式R＋10ms</text><text class="body" x="491" y="273">70.20</text>
+ <circle cx="216" cy="320" r="4" fill="#147d75"/>
+ <text class="small" x="54" y="325">同じ実バッチ／実周期</text>
+ <text class="pill" x="235" y="326" fill="#147d75">0.000332</text>
+ <text class="small muted" x="53" y="377">元のフィルタ差と、処理時点を跨ぐ差を分離する。</text>
+ <text class="small muted" x="53" y="402">実世界時刻比較では機体最大差も0.000333mm。</text>
+ <rect x="560" y="104" width="510" height="330" rx="16" fill="white" stroke="#c7d5e4"/>
+ <text class="head" x="581" y="141">p10：27.110秒の差</text>
+ <text class="small muted" x="581" y="169">最近傍の実世界照会と定期照会の入力消費数</text>
+ <line x1="611" y1="225" x2="1018" y2="225" stroke="#8a9cb1" stroke-width="2"/>
+ <circle cx="670" cy="225" r="8" fill="#8dacc5"/><circle cx="770" cy="225" r="9" fill="#d87937"/><circle cx="949" cy="225" r="8" fill="#147d75"/>
+ <text class="small" x="618" y="202">公式27.107s</text><text class="small" x="728" y="202">定期27.110s</text><text class="small" x="898" y="202">公式27.117s</text>
+ <rect x="598" y="245" width="142" height="55" rx="8" fill="#e4eff8"/><rect x="746" y="245" width="142" height="55" rx="8" fill="#fee7d5"/><rect x="895" y="245" width="142" height="55" rx="8" fill="#ddf1ed"/>
+ <text class="pill" x="620" y="269">4067個</text><text class="small" x="619" y="290">実消費</text>
+ <text class="pill" x="770" y="269">4068個</text><text class="small" x="768" y="290">1個先行</text>
+ <text class="pill" x="921" y="269">4069個</text><text class="small" x="915" y="290">候補切替後</text>
+ <text class="body" x="580" y="339">定期照会側で先に主候補が切り替わる</text>
+ <text class="small muted" x="580" y="370">差 70.199mm、時刻補正だけでは75.511mm。</text>
+ <text class="small muted" x="580" y="394">次の定期照会は消費集合一致、補正後0.000256mm。</text>
+ <rect x="30" y="456" width="1040" height="329" rx="16" fill="white" stroke="#c7d5e4"/>
+ <text class="head" x="53" y="494">選択式公開を実装するなら：定期周期は共通</text>
+ <rect x="54" y="533" width="171" height="67" rx="10" fill="#e7edf6"/><text class="pill" x="77" y="560">生Vision</text><text class="small" x="75" y="583">単調受信時計</text>
+ <path d="M225 567 H267 V532 H303 M267 567 V646 H303" stroke="#607d96" fill="none" stroke-width="2.5"/>
+ <rect x="303" y="509" width="212" height="69" rx="10" fill="#e4edf8"/><text class="body" x="323" y="535" font-weight="bold">現行世界（既定）</text><text class="small" x="323" y="558">現行受信集約・周期投影</text>
+ <rect x="303" y="611" width="212" height="76" rx="10" fill="#ddf1ed"/><text class="body" x="323" y="636" font-weight="bold">ER-Force世界（選択）</text><text class="small" x="323" y="659">受信FIFO・同tick一回</text><text class="small" x="323" y="679">単球・機体の確定値</text>
+ <path d="M515 543 H552 V575 H593 M515 649 H552 V575" stroke="#607d96" fill="none" stroke-width="2.5"/>
+ <rect x="593" y="535" width="215" height="87" rx="10" fill="#e7edf6"/><text class="body" x="614" y="560" font-weight="bold">選択世界の出力境界</text><text class="small" x="615" y="583">DTO・能力・欠落値を区別</text><text class="small" x="615" y="603">周期配信／記録の識別</text>
+ <path d="M808 579 H853" stroke="#607d96" stroke-width="2.5"/><path d="M853 579 L842 572 L842 586 Z" fill="#607d96"/>
+ <rect x="854" y="535" width="188" height="87" rx="10" fill="#e4edf8"/><text class="body" x="872" y="561" font-weight="bold">既存UDP送信先</text><text class="small" x="872" y="584">通常周期を維持</text><text class="small" x="872" y="603">1周期1送信</text>
+ <text class="small muted" x="54" y="737">採用条件：意図しない受信欠落・二重適用0、DTO／ワイヤ互換、明示物理モデル、実機確認。</text>
+ <text class="small muted" x="54" y="762">現行契約を壊さず、初版クローンを明示選択できる構成とする（設計案）。</text>
+</svg>

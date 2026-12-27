@@ -139,7 +139,7 @@ public class RuntimeHostOperationLoopTests
         };
 
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            RuntimeTrackerConfigurationResolver.Resolve(options));
+            RuntimeTrackerConfigurationResolver.ResolveHistorical(options));
 
         Assert.Contains("default", ex.Message);
     }

@@ -11,6 +11,24 @@ public interface IRefereePacketReceiver
     ValueTask<ReadOnlyMemory<byte>> ReceiveAsync(CancellationToken cancellationToken);
 }
 
+/// <summary>UDP の受信境界で取得した時刻を審判パケットと一緒に返す受信器です。</summary>
+internal interface IRefereeTimestampedPacketReceiver
+{
+    /// <summary>審判パケットを、受信境界で観測した時刻とともに受け取ります。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>パケットと受信時刻。時刻が分からない場合は診断理由を含むことがあります。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
+    ValueTask<RefereePacketReceiveResult> ReceiveWithTimestampAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>受信した審判パケットと、受信時刻または時刻を得られなかった理由です。</summary>
+/// <param name="Payload">受信したパケットのバイト列。</param>
+/// <param name="ReceivedAtUtc">受信境界の UTC 時刻。確認できなければ null。</param>
+/// <param name="TimestampDiagnostic">受信時刻が分からない理由。分かる場合は null。</param>
+internal sealed record RefereePacketReceiveResult(ReadOnlyMemory<byte> Payload, DateTimeOffset? ReceivedAtUtc,
+    string? TimestampDiagnostic = null);
+
+/// <summary>UDP で受信した審判パケットを、試合進行の観測に使う状態に変換します。</summary>
 public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
 {
     public const string DefaultMulticastAddress = "224.5.23.1";
@@ -52,20 +70,33 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
         clock = timeProvider ?? TimeProvider.System;
     }
 
+    /// <summary>審判パケットを受け取り、指定した指令番号と違う状態が届くまで待ちます。</summary>
+    /// <param name="previousCommandCounter">除外する指令番号。null の場合は最初のパケットを使います。</param>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>受信した指令と観測時刻。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
+    /// <exception cref="Google.Protobuf.InvalidProtocolBufferException">受信した本文を審判パケットとして解釈できないとき。</exception>
     public async ValueTask<RefereeCommandSnapshot> WaitForChangeAsync(
         uint? previousCommandCounter,
         CancellationToken cancellationToken)
     {
         while (true)
         {
-            var packet = await receiver.ReceiveAsync(cancellationToken);
+            var received = receiver is IRefereeTimestampedPacketReceiver timestamped
+                ? await timestamped.ReceiveWithTimestampAsync(cancellationToken).ConfigureAwait(false)
+                : new RefereePacketReceiveResult(await receiver.ReceiveAsync(cancellationToken).ConfigureAwait(false),
+                    clock.GetUtcNow());
             var receivedAtTimestamp = clock.GetTimestamp();
-            var referee = Referee.Parser.ParseFrom(packet.ToArray());
+            var referee = Referee.Parser.ParseFrom(received.Payload.ToArray());
             if (previousCommandCounter is null ||
                 referee.CommandCounter > previousCommandCounter ||
                 referee.Stage == Referee.Types.Stage.PostGame)
             {
                 var identity = observeOfficialPlacement ? GetOfficialPlacementIdentity(referee) : null;
+                // 未設定の座標は protobuf の既定値 0（センター）と区別する。
+                var target = referee.DesignatedPosition;
+                if (observeOfficialPlacement && target is not { HasX: true, HasY: true })
+                    target = null;
                 return new RefereeCommandSnapshot(
                     referee.Command,
                     referee.CommandCounter,
@@ -75,8 +106,8 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     referee.Blue?.Score ?? 0,
                     referee.Yellow?.Score ?? 0,
                     referee.HasNextCommand ? referee.NextCommand : null,
-                    referee.DesignatedPosition is not null ? referee.DesignatedPosition.X : null,
-                    referee.DesignatedPosition is not null ? referee.DesignatedPosition.Y : null,
+                    target?.X,
+                    target?.Y,
                     referee.HasBlueTeamOnPositiveHalf ? referee.BlueTeamOnPositiveHalf : null,
                     referee.HasStageTimeLeft ? referee.StageTimeLeft : null,
                     referee.HasCommandTimestamp ? referee.CommandTimestamp : null,
@@ -85,7 +116,9 @@ public sealed class UdpRefereeCommandSource : IRefereeCommandSource, IDisposable
                     HasBlueTeamInfo: referee.Blue is not null,
                     HasYellowTeamInfo: referee.Yellow is not null,
                     HasBlueScore: referee.Blue?.HasScore == true,
-                    HasYellowScore: referee.Yellow?.HasScore == true)
+                    HasYellowScore: referee.Yellow?.HasScore == true,
+                    ReceivedAtUtc: received.ReceivedAtUtc,
+                    ReceivedAtUtcDiagnostic: received.TimestampDiagnostic)
                 {
                     OfficialPlacementEventId = identity?.EventId,
                     OfficialPlacementHandoff = identity?.Handoff,
@@ -305,6 +338,19 @@ internal enum GameControllerSendMilestone
     SendFinished,
 }
 
+/// <summary>WebSocket で取得した継続状態を、取得または失敗の時刻とともに返す通信境界です。</summary>
+public interface IGameControllerTimedWebSocketTransport
+{
+    /// <summary>指定した接続先から継続状態と時刻を読み取ります。</summary>
+    /// <param name="endpoint">Game Controller の WebSocket 接続先。</param>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>継続状態と取得時刻、または読み取れなかった理由と時刻を保持する結果。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
+    Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+        Uri endpoint, CancellationToken cancellationToken);
+}
+
+/// <summary>Game Controller の WebSocket への読み取りと送信を行います。</summary>
 public static class GameControllerWebSocketTransportOperations
 {
     private static readonly TimeSpan ConfigConfirmationTimeout = TimeSpan.FromSeconds(3);
@@ -314,6 +360,23 @@ public static class GameControllerWebSocketTransportOperations
         Uri endpoint,
         CancellationToken cancellationToken) =>
         new GameControllerStateClient(endpoint, connect).ReadContinuationStateAsync(cancellationToken);
+
+    /// <summary>一つの WebSocket 接続で継続状態を読み取り、取得時刻または失敗の診断を返します。</summary>
+    /// <param name="connect">指定された接続先に WebSocket を開く処理。</param>
+    /// <param name="endpoint">Game Controller の WebSocket 接続先。</param>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>継続状態と取得時刻、または読み取れなかった理由と時刻を保持する結果。</returns>
+    /// <exception cref="ArgumentNullException">接続先または接続処理が null のとき。</exception>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
+    public static async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+        Func<Uri, CancellationToken, Task<WebSocket>> connect,
+        Uri endpoint,
+        CancellationToken cancellationToken)
+    {
+        var result = await new GameControllerStateClient(endpoint, connect)
+            .ReadContinuationStateWithTimingAsync(cancellationToken).ConfigureAwait(false);
+        return new(result.State, result.AcquiredAtUtc, result.DiagnosticKind, result.FailureObservedAtUtc);
+    }
 
     public static Task SendJsonAsync(
         Func<Uri, CancellationToken, Task<WebSocket>> connect,
@@ -547,7 +610,8 @@ public static class GameControllerWebSocketTransportOperations
     }
 }
 
-public sealed class GameControllerWebSocketControlClient : IGameControllerControlClient
+/// <summary>Game Controller の状態を読み取り、試合を進める操作を WebSocket に送ります。</summary>
+public sealed class GameControllerWebSocketControlClient : IGameControllerControlClient, ITimedGameControllerControlClient
 {
     public static Uri DefaultEndpoint { get; } = new("ws://127.0.0.1:8082/api/control");
 
@@ -631,6 +695,19 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
     public Task<GameControllerContinuationState?> ReadContinuationStateAsync(CancellationToken cancellationToken) =>
         transport.ReadContinuationStateAsync(endpoint, cancellationToken);
 
+    /// <summary>継続状態を読み取ります。時刻に対応しない通信処理では、状態を受け取った時刻を使います。</summary>
+    /// <param name="cancellationToken">呼び出し元の取り消しを通知するトークン。</param>
+    /// <returns>継続状態と取得時刻、または読み取れなかった理由と時刻を保持する結果。</returns>
+    /// <exception cref="OperationCanceledException">呼び出し元が処理を取り消したとき。</exception>
+    public async Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+        CancellationToken cancellationToken)
+    {
+        if (transport is IGameControllerTimedWebSocketTransport timed)
+            return await timed.ReadContinuationStateWithTimingAsync(endpoint, cancellationToken).ConfigureAwait(false);
+        var state = await transport.ReadContinuationStateAsync(endpoint, cancellationToken).ConfigureAwait(false);
+        return new(state, state is null ? null : DateTimeOffset.UtcNow);
+    }
+
     public Task SendYellowTeamNameAsync(string teamName, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(teamName);
@@ -681,7 +758,7 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
 
     private sealed class ClientWebSocketJsonTransport(
         Func<Uri, CancellationToken, Task<WebSocket>> connect, Action<GameControllerSendMilestone, Exception?>? observe = null)
-        : IGameControllerWebSocketTransport
+        : IGameControllerWebSocketTransport, IGameControllerTimedWebSocketTransport
     {
         public Task SendJsonAsync(
             Uri endpoint,
@@ -707,6 +784,12 @@ public sealed class GameControllerWebSocketControlClient : IGameControllerContro
         public Task<GameControllerContinuationState?> ReadContinuationStateAsync(
             Uri endpoint, CancellationToken cancellationToken) =>
             GameControllerWebSocketTransportOperations.ReadContinuationStateAsync(
+                connect, endpoint, cancellationToken);
+
+        /// <inheritdoc/>
+        public Task<GameControllerContinuationStateReadResult> ReadContinuationStateWithTimingAsync(
+            Uri endpoint, CancellationToken cancellationToken) =>
+            GameControllerWebSocketTransportOperations.ReadContinuationStateWithTimingAsync(
                 connect, endpoint, cancellationToken);
 
         public Task<bool> SendConfigDeltaAndWaitForAutoContinueAsync(

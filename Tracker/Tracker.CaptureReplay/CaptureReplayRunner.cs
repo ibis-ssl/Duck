@@ -21,7 +21,8 @@ internal static class CaptureReplayRunner
         string? metadataPath = null,
         bool analyzeLatency = false,
         int maxLatencyFrames = 40,
-        bool includeTrackerSnapshots = true)
+        bool includeTrackerSnapshots = true,
+        FeedbackReplayComparison? feedbackComparison = null)
     {
         var engine = new TrackerEngine();
         var latencyAnalyzer = analyzeLatency ? new ReplayLatencyAnalyzer(settings, maxLatencyFrames) : null;
@@ -42,6 +43,7 @@ internal static class CaptureReplayRunner
             packetCount++;
             var packet = record.ParsePacket();
             latencyAnalyzer?.RecordInput(packetCount, record, packet);
+            feedbackComparison?.RecordInput(record, packet);
 
             if (packet.Detection is not null)
             {
@@ -57,6 +59,7 @@ internal static class CaptureReplayRunner
             foreach (var frame in result.CommittedFrames)
             {
                 latencyAnalyzer?.RecordCommittedFrame(packetCount, record.ReceivedAt, frame);
+                feedbackComparison?.Observe(frame);
                 var rawBallCount = ReplayFrameFormatter.CountRawBalls(frame);
                 var rawYellowCount = ReplayFrameFormatter.CountRawYellowRobots(frame);
                 var rawBlueCount = ReplayFrameFormatter.CountRawBlueRobots(frame);
@@ -98,7 +101,7 @@ internal static class CaptureReplayRunner
             latencyAnalyzer?.FormatLines() ?? []);
     }
 
-    /// <summary>記録時の設定と順序で再計算する。旧方式を含む録画は保存結果の閲覧に限定する。</summary>
+    /// <summary>過去の固定研究・互換試験を記録時の設定と順序で再計算する。製品 CLI は保存結果の閲覧に限定する。</summary>
     public static ReplaySummary Run(
         RecordingMcapSnapshot recording,
         IReadOnlyList<Condition> detailFilters,
@@ -106,6 +109,7 @@ internal static class CaptureReplayRunner
         int maxDetailRobots)
     {
         ArgumentNullException.ThrowIfNull(recording);
+        if (recording.IsSelectedWorld) throw new InvalidDataException("選択世界の録画は保存済み周期結果の再生を使用してください。");
         RecordingMcapReplayContractValidator.Validate(recording);
         var settingsByGeneration = RecordingMcapSettingsValidator.ReadAll(recording);
         if (settingsByGeneration.Values.Any(settings => settings.RobotTrackingMode != RobotTrackingMode.ErForce))

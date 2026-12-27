@@ -19,6 +19,13 @@ return await Launcher.RunAsync(args);
 /// <summary>Windows の開発用 Duck シミュレーションを起動・停止するスクリプト処理です。</summary>
 static class Launcher
 {
+    // Protocol with AppHostTerminationState.VerificationEngineRefusedExitCode.
+    /// <summary>AppHost が検証 Run の Engine 照合で停止したことを表す終了コードです。</summary>
+    internal const int VerificationEngineRefusedExitCode = 42;
+    /// <summary>検証 Run の実行と明示停止で使う Docker Desktop コンテキストです。</summary>
+    private const string VerificationDockerContext = "desktop-linux";
+    /// <summary>検証 Run が使った Docker Engine ID を保存するファイル名です。</summary>
+    private const string VerificationEngineFile = "verification-docker-engine-id.txt";
     private const string StackLockName = "duck-aspire-stack.lock";
     private const string TransferProjectDirectory = "Testing/Duck.Testing.DevelopmentUdpTransfer";
     private static readonly ProtoSubmodule[] RequiredProtoSubmodules =
@@ -29,6 +36,7 @@ static class Launcher
 
     /// <summary>引数を解釈し、ローカル Duck シミュレーションの起動または停止を実行します。</summary>
     /// <param name="args">起動モードやスタック ID を指定するコマンドライン引数です。</param>
+    /// <param name="sourceFile">リポジトリの位置を特定するランチャーのソースファイル。</param>
     /// <returns>処理の終了コードです。</returns>
     /// <exception cref="ArgumentException">引数の組み合わせまたは値が無効です。</exception>
     /// <exception cref="InvalidOperationException">必要な実行環境やリポジトリを確認できません。</exception>
@@ -46,7 +54,10 @@ static class Launcher
             var docker = FindDocker();
             if (options.StopPersistent)
             {
-                await StopPersistentAsync(docker, options.StackId);
+                await StopSelectedStackAsync(options.StackId, Path.Combine(root, "artifacts", "duck-simulation"),
+                    Path.Combine(Path.GetTempPath(), StackLockName),
+                    Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1",
+                    arguments => CaptureAsync(docker, arguments));
                 return 0;
             }
 
@@ -59,9 +70,11 @@ static class Launcher
             var stackId = options.Persistent ? options.StackId : $"local-{DateTime.UtcNow:yyyyMMddTHHmmssZ}-{Guid.NewGuid():N}";
             ValidateStackId(stackId);
             var runId = stackId;
+            var expectedLoopDiagnosticMcapFile = $"duck-match-loop-{runId}.mcap";
             var lifetime = options.Persistent ? "persistent" : "session";
             var mode = options.StartupTestingMode;
             var artifactDirectory = Path.Combine(root, "artifacts", "duck-simulation", stackId);
+            var verifyScore = options.PlayMatch && Environment.GetEnvironmentVariable("DUCK237_SCORE_VERIFICATION") == "1";
             var launchId = $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}";
             var gitEnvironment = CreateRestrictedGitEnvironment();
             var protoPreflight = options.PlayMatch || options.PrepareMissing || options.DockerMatch
@@ -155,9 +168,9 @@ static class Launcher
             else
                 await PrepareAndValidateProtoSubmodulesAsync(root, gitEnvironment);
 
-            var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchCraneTag(
+            var windowsMatchCraneTag = options.PlayMatch ? FixedMatchDocker.ResolveWindowsMatchImages(
                 Environment.GetEnvironmentVariable("Testing__Crane__ImageTag") ??
-                Environment.GetEnvironmentVariable("Testing:Crane:ImageTag")) : null;
+                Environment.GetEnvironmentVariable("Testing:Crane:ImageTag")).Crane : null;
             WindowsMatchDockerSession? windowsMatchDocker = null;
             if (options.PlayMatch)
             {
@@ -182,6 +195,8 @@ static class Launcher
                 throw new InvalidOperationException("Match modes require a clean checkout so the recorded commit identifies the source.");
 
             Directory.CreateDirectory(artifactDirectory);
+            if (verifyScore)
+                await File.WriteAllTextAsync(Path.Combine(artifactDirectory, VerificationEngineFile), windowsMatchDocker!.EngineId);
             var fixtureManifest = Path.Combine(artifactDirectory, $"crane-fixture-{launchId}.json");
             var diagnosticsPath = Path.Combine(artifactDirectory, $"crane-probe-{launchId}.jsonl");
             var safeTracePath = Path.Combine(artifactDirectory, $"identity-handoff-{launchId}.jsonl");
@@ -193,6 +208,7 @@ static class Launcher
             await File.WriteAllLinesAsync(Path.Combine(artifactDirectory, $"startup-mode-{launchId}.txt"), startupLines, new UTF8Encoding(false));
 
             var appHostProject = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "Duck.Testing.AppHost.csproj");
+            appHostArguments = [.. appHostArguments, $"--Testing:WindowsMatch:StandardMatch={(options.PlayMatch ? "true" : "false")}"];
             if (windowsMatchCraneTag is not null)
                 appHostArguments = [.. appHostArguments, $"--Testing:Crane:ImageTag={windowsMatchCraneTag}"];
             var appHostExe = Path.Combine(root, "Testing", "Duck.Testing.AppHost", "bin", "Debug", "net10.0", "Duck.Testing.AppHost.exe");
@@ -210,9 +226,9 @@ static class Launcher
                 ["Testing__WindowsMatch__SourceCommit"] = options.PlayMatch || options.WindowsMatchDiagnostic ? sourceCommit : null,
                 ["Testing__WindowsMatch__CameraCount"] = options.PlayMatch ? options.CameraCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
                 ["Testing__WindowsMatch__VisionNoise"] = options.PlayMatch ? options.VisionNoiseProfile : null,
-                ["Testing__WindowsMatch__LegacyFeedbackEnabled"] = options.PlayMatch ? "true" : null,
                 ["Testing__Compose__StandardBaseEnabled"] = options.DockerMatch || options.HostRuntime ? null : "true",
                 ["Testing__Crane__Planner"] = options.DockerMatch ? "rvo2" : "visibility_graph",
+                ["Testing__WindowsMatch__ExpectedLoopDiagnosticMcapFile"] = options.PlayMatch ? expectedLoopDiagnosticMcapFile : null,
                 ["Testing__ContainerMode"] = "true",
                 ["RefereeDriver__Enabled"] = "false",
                 ["Testing__IdentityControl__DesktopBridgeEnabled"] = "true",
@@ -295,14 +311,22 @@ static class Launcher
             if (windowsMatchDocker is not null)
                 await windowsMatchDocker.VerifyAsync();
             var exit = await RunLoggedAsync(appHostExe, appHostArguments, root, environment, logPath,
-                CreateFailureCleanup(options.Persistent, () => windowsMatchDocker is null
+                verifyScore ? null : CreateFailureCleanup(options.Persistent, () => windowsMatchDocker is null
                     ? StopPersistentAsync(docker, stackId)
-                    : StopPersistentAsync(stackId, stackLock, windowsMatchDocker.RunAsync)));
+                    : StopPersistentAsync(stackId, stackLock, windowsMatchDocker.RunAsync)), deferVerificationEngineRefusal: verifyScore);
             preparationJournal?.Record(FixedMatchDocker.CreateDiagnostic(preparationJournal.AttemptId,
                 FixedMatchDocker.AcquisitionStage.LauncherStartup,
                 exit == 0 ? FixedMatchDocker.AcquisitionOutcome.StartupCompleted : FixedMatchDocker.AcquisitionOutcome.StartupFailed,
                 exit == 0 ? FixedMatchDocker.AcquisitionReasonCode.None : FixedMatchDocker.AcquisitionReasonCode.AppHostExitedNonZero));
             startupFinished = true;
+            if (options.PlayMatch)
+            {
+                var resultPath = Path.Combine(artifactDirectory, WindowsMatchResult.FileName(verifyScore));
+                var mcapDirectory = Path.Combine(artifactDirectory, "loop-diagnostics");
+                _ = await VerifyLoopRecordingWithoutChangingMatchExitAsync(exit, () => CaptureAsync(appHostExe,
+                    ["--verify-match-loop-recording", mcapDirectory, resultPath, runId, expectedLoopDiagnosticMcapFile],
+                    root, environment));
+            }
             if (exit != 0)
             {
                 Console.Error.WriteLine($"AppHost exited with code {exit}. See '{artifactDirectory}'.");
@@ -1017,13 +1041,40 @@ static class Launcher
             {
                 if (cleanup is null)
                 {
-                    Directory.Delete(path, recursive: true);
+                    DeleteOwnedProtoStagingArea(path);
                 }
                 else cleanup(path);
             }
             catch (Exception ex) { failures.Add($"'{path}' ({ex.Message})"); }
         }
         return failures.ToArray();
+    }
+
+    /// <summary>この取得で作った一時領域だけを削除し、Windows の読み取り専用 Git オブジェクトを取り残しません。</summary>
+    /// <param name="path">今回の取得が確保した一時領域のパスです。</param>
+    private static void DeleteOwnedProtoStagingArea(string path)
+    {
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+        {
+            var area = new DirectoryInfo(path);
+            if (!area.Exists || area.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw;
+
+            var changed = false;
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in area.EnumerateFiles("*", options))
+            {
+                var attributes = file.Attributes;
+                if (!attributes.HasFlag(FileAttributes.ReadOnly)) continue;
+                file.Attributes = attributes & ~FileAttributes.ReadOnly;
+                changed = true;
+            }
+            if (!changed) throw;
+            Directory.Delete(path, recursive: true);
+        }
     }
 
     private static InvalidOperationException CreateStagingFailure(string message, IReadOnlyCollection<string> placedStores,
@@ -1982,6 +2033,140 @@ static class Launcher
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
+    /// <summary>自動生成したセッション専用の ID 形式かを判定します。</summary>
+    private static bool IsGeneratedSessionId(string stackId) =>
+        Regex.IsMatch(stackId, @"\Alocal-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{32}\z",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>指定したスタックを停止し、自動生成セッションを通常の永続停止から分離します。</summary>
+    /// <param name="stackId">明示停止するスタックまたは Run の ID です。</param>
+    /// <param name="artifactRoot">Run ごとの Engine ID 記録を置く親ディレクトリです。</param>
+    /// <param name="lockPath">AppHost と共有するスタックの排他ロックです。</param>
+    /// <param name="verifyScore">検証用の停止を明示された場合は <see langword="true"/> です。</param>
+    /// <param name="docker">Docker CLI の終了値と出力を取得する処理です。</param>
+    /// <returns>対象の停止と照合の完了を表す非同期処理です。</returns>
+    /// <exception cref="InvalidOperationException">検証用の Engine ID または資源の所有を確認できません。</exception>
+    internal static async Task StopSelectedStackAsync(string stackId, string artifactRoot, string lockPath, bool verifyScore,
+        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> docker)
+    {
+        ValidateStackId(stackId);
+        var enginePath = Path.Combine(artifactRoot, stackId, VerificationEngineFile);
+        var expected = File.Exists(enginePath) ? (await File.ReadAllTextAsync(enginePath)).Trim() : null;
+        if (IsGeneratedSessionId(stackId) || expected is not null || verifyScore)
+            await StopVerificationAsync(stackId, lockPath, expected, docker);
+        else
+            await StopPersistentAsync(stackId, lockPath, docker);
+    }
+
+    /// <summary>検証 Run の Engine と所有ラベルを照合し、確認したコンテナとネットワークだけを片付けます。</summary>
+    /// <param name="stackId">検証用のスタックと Run の共通識別子です。</param>
+    /// <param name="lockPath">実行中の AppHost と共有するスタックロックのパスです。</param>
+    /// <param name="expectedEngineId">試行時に記録した Docker Engine ID です。</param>
+    /// <param name="docker">Docker CLI を起動して終了値と出力を取得する処理です。</param>
+    /// <returns>片付け後の同一 Engine 上での再照合までを表す非同期処理です。</returns>
+    /// <exception cref="InvalidOperationException">Engine、Docker 資源の所有、または片付け結果を確認できません。</exception>
+    internal static async Task StopVerificationAsync(string stackId, string lockPath, string? expectedEngineId,
+        Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> docker)
+    {
+        ValidateStackId(stackId);
+        if (string.IsNullOrWhiteSpace(expectedEngineId))
+            throw new InvalidOperationException("Verification cleanup blocked: expected Docker Engine ID missing.");
+        var project = GetComposeProjectName(stackId);
+        var networkName = $"{project}_duck-simulation";
+        await using var lease = AcquireStackCleanupLease(lockPath);
+
+        await CheckEngineAsync();
+        var containerIds = await FindContainersAsync();
+        foreach (var id in containerIds)
+        {
+            using var inspected = JsonDocument.Parse(await ReadAsync("container", "inspect", "--format", "{{json .Config.Labels}}", id));
+            var labels = inspected.RootElement;
+            if (!IsRunOwned(labels))
+                throw new InvalidOperationException($"Verification cleanup refused: container {id} has no matching Run ownership.");
+            var role = GetLabel(labels, "duck.aspire.resource");
+            var ownerProject = GetLabel(labels, "com.docker.compose.project");
+            var service = GetLabel(labels, "com.docker.compose.service");
+            if (string.IsNullOrWhiteSpace(role) ||
+                (ownerProject is null
+                    ? role.StartsWith("compose-", StringComparison.Ordinal) || service is not null
+                    : ownerProject != project || string.IsNullOrWhiteSpace(service) || role != $"compose-{service}"))
+                throw new InvalidOperationException($"Verification cleanup refused: container {id} has no matching resource role.");
+        }
+
+        var networkIds = await FindNetworksAsync();
+        foreach (var id in networkIds)
+        {
+            using var inspected = JsonDocument.Parse(await ReadAsync("network", "inspect", "--format", "{{json .}}", id));
+            var network = inspected.RootElement;
+            var labels = network.GetProperty("Labels");
+            var endpoints = network.GetProperty("Containers");
+            if (!IsRunOwned(labels) || network.GetProperty("Name").GetString() != networkName ||
+                GetLabel(labels, "com.docker.compose.project") != project ||
+                GetLabel(labels, "com.docker.compose.network") != "duck-simulation" ||
+                (endpoints.ValueKind != JsonValueKind.Null &&
+                    endpoints.EnumerateObject().Any(endpoint => !containerIds.Contains(endpoint.Name, StringComparer.Ordinal))))
+                throw new InvalidOperationException($"Verification cleanup refused: network {id} has no matching Run ownership.");
+        }
+
+        // Use only the inspected IDs, regardless of a leftover Compose manifest.
+        foreach (var id in containerIds)
+            await RemoveAsync(["container", "rm", "--force", id], $"Remove verification container {id}");
+        foreach (var id in networkIds)
+            await RemoveAsync(["network", "rm", id], $"Remove verification network {id}");
+
+        await CheckEngineAsync();
+        if ((await FindContainersAsync()).Length != 0 || (await FindNetworksAsync()).Length != 0)
+            throw new InvalidOperationException("The selected verification Run still has resources after cleanup.");
+        Console.WriteLine($"No Docker containers or networks remain for verification Run '{stackId}'.");
+
+        async Task CheckEngineAsync()
+        {
+            var endpoint = await ReadAsync("context", "inspect", "--format", FixedMatchDocker.DockerContextEndpointFormat,
+                VerificationDockerContext);
+            var actual = await ReadAsync("info", "--format", "{{.ID}}");
+            if (!string.Equals(endpoint, FixedMatchDocker.LocalDockerDesktopEndpoint, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(expectedEngineId, actual, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Verification cleanup blocked for {stackId}: Docker Desktop endpoint or Engine changed.");
+        }
+
+        async Task<string[]> FindContainersAsync() => ReadIds(
+            await ReadAsync("ps", "-aq", "--no-trunc", "--filter", $"label=duck.aspire.stack={stackId}",
+                "--filter", $"label=duck.aspire.run={stackId}"),
+            await ReadAsync("ps", "-aq", "--no-trunc", "--filter", $"label=com.docker.compose.project={project}"));
+
+        async Task<string[]> FindNetworksAsync() => ReadIds(
+            await ReadAsync("network", "ls", "--quiet", "--no-trunc", "--filter", $"label=com.docker.compose.project={project}"),
+            await ReadAsync("network", "ls", "--quiet", "--no-trunc", "--filter", $"name=^{Regex.Escape(networkName)}$"));
+
+        static string[] ReadIds(params string[] outputs)
+        {
+            var ids = outputs.SelectMany(output => output.Split(['\r', '\n'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (ids.Any(id => id.Length != 64 || !id.All(Uri.IsHexDigit)))
+                throw new InvalidOperationException("Verification cleanup refused: Docker did not return full resource IDs.");
+            return ids;
+        }
+
+        bool IsRunOwned(JsonElement labels) =>
+            labels.ValueKind == JsonValueKind.Object && GetLabel(labels, "duck.aspire.owner") == "duck-apphost" &&
+            GetLabel(labels, "duck.aspire.stack") == stackId && GetLabel(labels, "duck.aspire.run") == stackId;
+
+        async Task<string> ReadAsync(params string[] args)
+        {
+            var result = await docker(["--context", VerificationDockerContext, .. args]);
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"Verification cleanup inspection failed: {string.Join(' ', args)} (exit {result.ExitCode}).");
+            return result.Stdout.Trim();
+        }
+
+        async Task RemoveAsync(string[] args, string step)
+        {
+            await CheckEngineAsync();
+            await RunDockerCheckedAsync(arguments => docker(["--context", VerificationDockerContext, .. arguments]), args, step);
+        }
+    }
+
     private sealed record ProtoSubmodule(string Name, string Path, string Commit);
 
     private static async Task StopPersistentAsync(string docker, string stackId)
@@ -1999,14 +2184,9 @@ static class Launcher
         Func<string[], Task<(int ExitCode, string Stdout, string Stderr)>> runDocker)
     {
         ValidateStackId(stackId);
-        var projectHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{stackId}")))
-            .ToLowerInvariant()[..20];
-        var composeProject = $"duck-{projectHash}";
+        var composeProject = GetComposeProjectName(stackId);
         var composeFile = Path.Combine(Path.GetTempPath(), $"{composeProject}.compose.yaml");
-        FileStream lease;
-        try { lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-        catch (IOException ex) { throw new InvalidOperationException($"Could not acquire Duck's stack ownership lock '{lockPath}'; an AppHost or cleanup may be active. No containers were changed.", ex); }
-        await using (lease)
+        await using (AcquireStackCleanupLease(lockPath))
         {
             var composeManifestExists = File.Exists(composeFile);
             if (composeManifestExists)
@@ -2059,6 +2239,18 @@ static class Launcher
             Console.WriteLine($"Removed only verified containers and local Compose images for stack/run ID '{stackId}'.");
         }
     }
+
+    /// <summary>同じスタックを実行中の AppHost と別の停止処理から排他的に保護します。</summary>
+    private static FileStream AcquireStackCleanupLease(string lockPath)
+    {
+        try { return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException ex) { throw new InvalidOperationException($"Could not acquire Duck's stack ownership lock '{lockPath}'; an AppHost or cleanup may be active. No containers were changed.", ex); }
+    }
+
+    /// <summary>スタックと Run に対応する Compose のプロジェクト名を導きます。</summary>
+    private static string GetComposeProjectName(string stackId) =>
+        "duck-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{stackId}\0{stackId}")))
+            .ToLowerInvariant()[..20];
 
     private static async Task VerifyPersistentComposeOwnershipAsync(
         string projectName,
@@ -2121,11 +2313,11 @@ static class Launcher
     /// <summary>ログを先に確保し、AppHost の終了と両出力の記録完了を待ちます。</summary>
     /// <remarks>CreateNew で既存記録の上書きを避け、ログを開けない場合は AppHost を起動しません。</remarks>
     internal static async Task<int> RunLoggedAsync(string exe, string[] args, string cwd,
-        IReadOnlyDictionary<string, string?> env, string logPath, Func<Task>? cleanupOwnedResources = null)
+        IReadOnlyDictionary<string, string?> env, string logPath, Func<Task>? cleanupOwnedResources = null, bool deferVerificationEngineRefusal = false)
     {
         await using var file = new FileStream(logPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
         await using var log = new StreamWriter(file, new UTF8Encoding(false));
-        return await RunAppHostAsync(exe, args, cwd, env, log, cleanupOwnedResources);
+        return await RunAppHostAsync(exe, args, cwd, env, log, cleanupOwnedResources, deferVerificationEngineRefusal);
     }
 
     /// <summary>失敗時の回収を、この起動で新規作成した一時スタックに限定します。</summary>
@@ -2141,7 +2333,7 @@ static class Launcher
     /// <summary>共有コンソールの停止要求を受けても、子プロセスと出力を回収するまで待ちます。</summary>
     /// <remarks>出力処理に失敗した場合は AppHost とその子孫を終了し、session 資源を回収してから失敗を返します。</remarks>
     internal static async Task<int> RunAppHostAsync(string exe, string[] args, string cwd,
-        IReadOnlyDictionary<string, string?> env, TextWriter log, Func<Task>? cleanupOwnedResources = null)
+        IReadOnlyDictionary<string, string?> env, TextWriter log, Func<Task>? cleanupOwnedResources = null, bool deferVerificationEngineRefusal = false)
     {
         ConsoleCancelEventHandler keepLauncherAlive = (_, signal) => signal.Cancel = true;
         Console.CancelKeyPress += keepLauncherAlive;
@@ -2165,7 +2357,9 @@ static class Launcher
                 await log.WriteLineAsync(summary);
                 await log.FlushAsync();
                 Console.WriteLine(summary);
-                if (process.ExitCode != 0 && cleanupOwnedResources is not null)
+                if (deferVerificationEngineRefusal && process.ExitCode != 0)
+                    await ReportManualVerificationCleanupAsync($"AppHost exit {process.ExitCode}");
+                else if (process.ExitCode != 0 && cleanupOwnedResources is not null)
                 {
                     try { await cleanupOwnedResources(); }
                     catch (Exception cleanupException)
@@ -2185,7 +2379,8 @@ static class Launcher
                 }
                 try { await Task.WhenAll(exited, stdout, stderr); }
                 catch { /* Keep the first output or process failure. */ }
-                if (cleanupOwnedResources is not null)
+                // Verification cleanup is permitted only on the normal process-completion path.
+                if (cleanupOwnedResources is not null && !deferVerificationEngineRefusal)
                 {
                     try { await cleanupOwnedResources(); }
                     catch (Exception cleanupException)
@@ -2196,9 +2391,25 @@ static class Launcher
                 throw;
             }
         }
+        catch (Exception error) when (deferVerificationEngineRefusal)
+        {
+            await ReportManualVerificationCleanupAsync($"{error.GetType().Name}: {error.Message}");
+            throw;
+        }
         finally
         {
             Console.CancelKeyPress -= keepLauncherAlive;
+        }
+
+        async Task ReportManualVerificationCleanupAsync(string failure)
+        {
+            var run = env.GetValueOrDefault("Testing__Diagnostics__RunId") ?? "(unknown)";
+            var stack = env.GetValueOrDefault("Testing__StackOwnership__StackId");
+            var project = stack is null ? "(unknown)" : GetComposeProjectName(stack);
+            var reason = $"Run {run}, Compose project {project}: automatic cleanup skipped ({failure}). Follow the runbook after verifying Engine ID and ownership.";
+            Console.Error.WriteLine(reason);
+            try { await log.WriteLineAsync(reason); await log.FlushAsync(); }
+            catch { /* The original failure may be the log writer itself. */ }
         }
     }
 
@@ -2217,6 +2428,29 @@ static class Launcher
     }
 
     private static Task<(int ExitCode, string Stdout, string Stderr)> CaptureAsync(string exe, params string[] args) => CaptureAsync(exe, args, Environment.CurrentDirectory, null);
+
+    /// <summary>試合の診断録画を別に検証し、結果を出力しても試合の終了コードは変更しません。</summary>
+    /// <param name="matchExitCode">AppHost が終了したときのコード。</param>
+    /// <param name="startVerification">診断の検証を起動し、終了コードと出力を受け取る処理。</param>
+    /// <returns>診断の起動や検証結果にかかわらず、AppHost の元の終了コード。</returns>
+    internal static async Task<int> VerifyLoopRecordingWithoutChangingMatchExitAsync(int matchExitCode,
+        Func<Task<(int ExitCode, string Stdout, string Stderr)>> startVerification)
+    {
+        try
+        {
+            var verification = await startVerification();
+            Console.Write(verification.Stdout);
+            Console.Error.Write(verification.Stderr);
+            if (verification.ExitCode != 0)
+                Console.Error.WriteLine("Loop-recording verification failed; the saved match outcome and AppHost exit code are unchanged.");
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Loop-recording verifier could not start; the saved match outcome and AppHost exit code are unchanged: {exception.Message}");
+        }
+        return matchExitCode;
+    }
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> CaptureAsync(string exe, string[] args, string cwd, IReadOnlyDictionary<string, string?>? env)
     {
         using var process = Start(exe, args, cwd, env, redirect: true);
@@ -2291,6 +2525,8 @@ static class Launcher
                 lines.AddRange([$"match_half_seconds={options.HalfSeconds}",
                     $"match_half_time_seconds={options.HalfTimeSeconds}",
                     $"match_maximum_duration_seconds={WindowsMatchTiming.MaximumSeconds(options.HalfSeconds, options.HalfTimeSeconds)}"]);
+            if (options.PlayMatch)
+                lines.Add("windows_match_feedback_profile=common128");
             lines.AddRange(RequiredProtoSubmodules.Select(submodule => $"proto_{submodule.Name}={submodule.Commit}"));
         }
         return [.. lines];
@@ -2305,7 +2541,7 @@ static class Launcher
     {
         if (options.PlayMatch)
         {
-            var settings = FixedMatchDocker.ResolveStandardImageSettings(_ => null) with { Crane = FixedMatchDocker.ResolveWindowsMatchCraneTag(craneTag) };
+            var settings = FixedMatchDocker.ResolveWindowsMatchImages(craneTag);
             foreach (var image in FixedMatchDocker.CreateConfiguredTagImages(settings))
                 yield return ["pull", "--platform", FixedMatchDocker.WindowsMatchPlatform, image.Reference];
         }
@@ -2409,6 +2645,10 @@ static class Launcher
                               --half-time-seconds N          Windows half-time break (0-60, default 2)
                               --persistent [--stack-id ID]   Keep the Docker RuntimeHost stack after exit
                               --stop-persistent --stack-id ID
+
+                            Windows --play-match settings (both default to true):
+                              Testing__WindowsMatch__GoalCenterPlacement=false   Disable the post-goal center assist
+                              Testing__WindowsMatch__OfficialBallPlacement=false Disable official placement assistance
                             """);
                         Environment.Exit(0);
                         break;
@@ -2420,6 +2660,8 @@ static class Launcher
                 throw new ArgumentException("--host-runtime cannot be combined with --helper-free-compose, --persistent, or --stop-persistent.");
             if (stop && id is null) throw new ArgumentException("--stop-persistent requires an explicit --stack-id.");
             if (id is not null) ValidateStackId(id);
+            if (persistent && id is not null && IsGeneratedSessionId(id))
+                throw new ArgumentException("This --stack-id format is reserved for generated session IDs. Choose a persistent stack name.");
             if ((playMatch && windowsMatchDiagnostic) || (dockerMatch && (playMatch || windowsMatchDiagnostic)))
                 throw new ArgumentException("--play-match, --play-docker-match, and --windows-match-diagnostic are mutually exclusive.");
             if ((playMatch || dockerMatch || windowsMatchDiagnostic) && (explicitHostRuntime || helperFreeCompose || persistent || stop))
@@ -3025,6 +3267,14 @@ namespace Duck.Testing.AppHost
 {
 #endif
 
+/// <summary>ランチャーと AppHost で同じ試行の結果ファイルを選ぶ。</summary>
+internal static class WindowsMatchResult
+{
+    /// <summary>通常の試合結果と隔離した得点検証の結果を区別する。</summary>
+    internal static string FileName(bool verifyScore) =>
+        verifyScore ? "windows-score-verification-result.json" : "windows-match-result.json";
+}
+
 /// <summary>Windows 試合の実時間上限を起動記録と監視処理で共有します。</summary>
 internal static class WindowsMatchTiming
 {
@@ -3037,12 +3287,13 @@ internal static class FixedMatchDocker
 {
     internal const string SimulatorTag = "a52b6bd";
     internal const string Cm4Tag = "d7a2e07c47cf09c6d359e391f1cf2828f4fe7f5a";
-    internal static string ResolveWindowsMatchCraneTag(string? configured)
+    /// <summary>Windows 標準試合で共通形式の通信に対応したイメージを一組に揃えます。</summary>
+    internal static ImageSettings ResolveWindowsMatchImages(string? configuredCraneTag)
     {
-        var tag = configured ?? "scenario-develop";
-        if (!Regex.IsMatch(tag, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant))
-            throw new InvalidDataException("Testing:Crane:ImageTag must be an image tag.");
-        return tag;
+        const string commonCrane = "match-20ea45aa78a973d7e7accabe59296f800bfa986c";
+        if (configuredCraneTag is not (null or commonCrane))
+            throw new InvalidDataException("The Windows standard match requires the Crane image that supports common feedback.");
+        return new("c7a7f7d", "5bd75c01a3bdb1aeacdf6a7e76524c623d841ba6", commonCrane, GameControllerTag);
     }
 
     internal const string CraneTag = "scenario-4063cd31cd5b11b1cc919003907f5f4c527b252d";

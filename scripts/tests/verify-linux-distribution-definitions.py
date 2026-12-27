@@ -267,7 +267,7 @@ def _check_apphost_definitions(repo_root: pathlib.Path, errors: list[str]) -> No
 
     expected_program = [
         'builder.Configuration["Testing:Crane:ImageTag"]??(testingMode=="match"?"scenario-develop":FixedMatchDocker.CraneTag)',
-        'builder.Configuration["Testing:Cm4Sim:ImageTag"]??FixedMatchDocker.Cm4Tag;',
+        'varcm4SimulatorImageTag=builder.Configuration["Testing:Cm4Sim:ImageTag"]??windowsImages?.Cm4??FixedMatchDocker.Cm4Tag;',
     ]
     for expression in expected_program:
         if expression not in compact_program:

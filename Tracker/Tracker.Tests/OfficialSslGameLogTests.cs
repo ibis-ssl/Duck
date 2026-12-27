@@ -31,6 +31,8 @@ public sealed class OfficialSslGameLogTests
 
             var result = VisionPacketCaptureReader.ReadRecords(path).ToArray();
             Assert.Equal(2, result.Length);
+            Assert.Equal(4_300, result[0].ReceiverTimestampNs);
+            Assert.Equal(4_200, result[1].ReceiverTimestampNs);
             Assert.Equal(DateTimeOffset.UnixEpoch.AddTicks(43), result[0].ReceivedAt);
             Assert.Equal(DateTimeOffset.UnixEpoch.AddTicks(42), result[1].ReceivedAt);
             Assert.Equal(new byte[] { 8, 1 }, result[0].Payload);

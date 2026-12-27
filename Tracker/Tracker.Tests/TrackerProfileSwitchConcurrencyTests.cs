@@ -9,7 +9,7 @@ using Tracker.DebugHost.Tracking;
 
 namespace Tracker.Tests;
 
-/// <summary>画面と API の双方が使用する受付から、設定の適用と後着の拒否を検証します。</summary>
+/// <summary>互換研究用の旧内部切り替えと、現行ViewerのHTTP拒否を別々に検証する。</summary>
 public sealed class TrackerProfileSwitchConcurrencyTests
 {
     private readonly TrackerOptions options = new()
@@ -32,21 +32,12 @@ public sealed class TrackerProfileSwitchConcurrencyTests
         requests = new(Options.Create(options), coordinator, snapshots);
     }
 
-    /// <summary>画面と API のどちらが先でも、処理中の後着は待たずに拒否し、自動で再実行しません。</summary>
+    /// <summary>旧内部切り替えでは、画面相当とAPI相当のどちらが先でも後着を拒否する。</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task SimultaneousSwitch_OnlyTheFirstIsApplied(bool screenFirst)
     {
-        var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        builder.Services.AddSingleton(requests);
-        await using var app = builder.Build();
-        app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-        app.MapTrackerProfileSwitch();
-        await app.StartAsync();
-        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        const string url = "/api/tracker/profile-switch/fast";
         var button = GetSimButton();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
@@ -58,15 +49,15 @@ public sealed class TrackerProfileSwitchConcurrencyTests
         };
 
         Task<bool> ClickAsync() => Task.Run(() => requests.RequestScreenProfileSwitch(button.Name, button.ProfileGeneration));
+        Task<bool> ApiRequestAsync() => Task.Run(() => requests.RequestProfileSwitch("fast"));
         var firstClick = screenFirst ? ClickAsync() : null;
-        var firstPost = screenFirst ? null : client.PostAsync(url, null);
+        var firstPost = screenFirst ? null : ApiRequestAsync();
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             if (screenFirst)
             {
-                using var rejected = await client.PostAsync(url, null);
-                Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+                Assert.False(await ApiRequestAsync());
             }
             else
             {
@@ -81,14 +72,29 @@ public sealed class TrackerProfileSwitchConcurrencyTests
         if (firstClick is not null)
             Assert.True(await firstClick);
         else
-        {
-            using var accepted = await firstPost!;
-            Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
-            Assert.Equal(url, accepted.Headers.Location?.OriginalString);
-        }
+            Assert.True(await firstPost!);
         var winner = screenFirst ? "sim" : "fast";
         Assert.Equal(winner, snapshots.GetSnapshot().ActiveProfileName);
         Assert.Equal([$"profile:{winner}"], observer.Events);
+    }
+
+    /// <summary>現在のViewer HTTP入口は既知・未知の設定名を問わず変更を拒否し、移行案内を返す。</summary>
+    [Theory]
+    [InlineData("fast")]
+    [InlineData("missing")]
+    public async Task ViewerEndpointRefusesOldLocalProfileSwitch(string profile)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        app.MapTrackerProfileSwitch();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.PostAsync("/api/tracker/profile-switch/" + profile, null);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("RuntimeHost", await response.Content.ReadAsStringAsync());
+        Assert.Equal("default", snapshots.GetSnapshot().ActiveProfileName);
+        Assert.Empty(observer.Events);
     }
 
     /// <summary>元の名前に戻っても古いボタンは受け付けず、更新後に明示的に選び直すと適用します。</summary>

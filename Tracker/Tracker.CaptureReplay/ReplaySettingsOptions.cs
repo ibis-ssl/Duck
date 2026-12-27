@@ -29,6 +29,8 @@ internal sealed class ReplaySettingsFile
 
     /// <summary>設定ファイルのロボット追跡方式。省略時は現行の ErForce を使う。</summary>
     public RobotTrackingMode? RobotTrackingMode { get; set; }
+    /// <summary>追跡に使う観測矩形。省略時は全領域。</summary>
+    public ReplayObservationRegion? ObservationRegion { get; set; }
 
     /// <summary>同じカメラで前回までに出力した別番号の近くにある検出を ER-Force 式で除く。省略時は除かない。</summary>
     public bool ErForceNearbyIdRejection { get; init; }
@@ -48,6 +50,8 @@ internal sealed class ReplayResolvedOptions
     /// replay にそのまま使う engine settings。
     /// </summary>
     public System.Text.Json.JsonElement? EngineSettings { get; set; }
+    /// <summary>周期録画に保存された ER-Force の球モデル。</summary>
+    public ReplayErForceBallModel? SelectedWorld { get; set; }
 }
 
 /// <summary>
@@ -55,6 +59,8 @@ internal sealed class ReplayResolvedOptions
 /// </summary>
 internal sealed class TrackerProfileOptions
 {
+    /// <summary>ER-Force 周期計算の球モデルを明示指定する。</summary>
+    public ReplayErForceBallModel? ErForceBallModel { get; set; }
     /// <summary>
     /// reorder / merge など engine 全体の設定。
     /// </summary>
@@ -74,6 +80,30 @@ internal sealed class TrackerProfileOptions
     /// kick detector の profile 設定。
     /// </summary>
     public TrackerKickDetectorOptions? KickDetector { get; set; }
+}
+
+/// <summary>明示した係数と省略値を区別する球モデル設定。</summary>
+internal sealed class ReplayErForceBallModel
+{
+    /// <summary>地上減速度（m/s²）。</summary>
+    public double? RollingDeceleration { get; set; }
+    /// <summary>水平速度倍率。</summary>
+    public double? XyDamping { get; set; }
+    /// <summary>垂直速度倍率。</summary>
+    public double? ZDamping { get; set; }
+}
+
+/// <summary>観測矩形の四境界を省略値と区別する。</summary>
+internal sealed class ReplayObservationRegion
+{
+    /// <summary>X 最小値（mm）。</summary>
+    public double? MinXMm { get; set; }
+    /// <summary>X 最大値（mm）。</summary>
+    public double? MaxXMm { get; set; }
+    /// <summary>Y 最小値（mm）。</summary>
+    public double? MinYMm { get; set; }
+    /// <summary>Y 最大値（mm）。</summary>
+    public double? MaxYMm { get; set; }
 }
 
 /// <summary>

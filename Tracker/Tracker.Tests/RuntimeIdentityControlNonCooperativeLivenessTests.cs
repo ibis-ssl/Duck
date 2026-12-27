@@ -27,17 +27,30 @@ public sealed class RuntimeIdentityControlNonCooperativeLivenessTests
         });
         using var input = new StringReader(prepare + "\n");
         var output = new SynchronousBlockingTextWriter(blockWriteLine);
+        var clock = new ManualDeadlineClock();
+        using var cleanup = new CancellationTokenSource();
         var relayTask = Task.Run(() => RuntimeIdentityControlRelay.RunAsync(
-            input, output, socketPath, CancellationToken.None, TimeSpan.FromMilliseconds(150)));
-        await output.Entered.WaitAsync(TimeSpan.FromSeconds(2));
-        var completedWithoutRelease = await Task.WhenAny(relayTask, Task.Delay(TimeSpan.FromSeconds(1))) == relayTask;
-        output.Release();
-        var result = await relayTask.WaitAsync(TimeSpan.FromSeconds(2));
-
-        Assert.True(completedWithoutRelease, blockWriteLine
-            ? "A synchronous-blocking output write must not hold the relay past its deadline."
-            : "A synchronous-blocking output flush must not hold the relay past its deadline.");
-        Assert.NotEqual(130, result);
+            input, output, socketPath, cleanup.Token, TimeSpan.FromMilliseconds(150), clock));
+        Exception? testFailure = null;
+        try
+        {
+            await output.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, clock.Advance(TimeSpan.FromMilliseconds(149)));
+            Assert.False(relayTask.IsCompleted);
+            Assert.Equal(1, clock.Advance(TimeSpan.FromMilliseconds(1)));
+            // 実時間の上限はテストのハングを検出するためのもの。中継の期限は上の時計で決める。
+            Assert.Equal(2, await relayTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        catch (Exception error)
+        {
+            testFailure = error;
+            throw;
+        }
+        finally
+        {
+            output.Release();
+            await ReapAsync(cleanup, relayTask, testFailure);
+        }
     }
 
     /// <summary>バッファーの書き出しがキャンセルを無視しても、期限に達すると処理の解放を待たずに中継が終了することを確認します。</summary>

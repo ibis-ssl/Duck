@@ -1,19 +1,24 @@
 namespace Tracker.Core.Robots;
 
+/// <summary>観測時刻と候補の近さから機体の関連付けを決める。</summary>
 internal sealed class ErForceObservation : IRobotObservationBlock
 {
     /// <summary>カメラごとの候補の引継ぎと失効が必要かどうかを返す。</summary>
     public bool UsesCandidates => true;
 
     /// <summary>更新する候補と引継ぎ元を、カメラごとの撮影時刻と距離から決める。</summary>
-    public Assignment[] Run(ObservationInput input)
+    public Assignment[] Run(ObservationInput input) => Run(input, false);
+
+    /// <summary>同じ受理パケット内の同ID検出だけ、等しい撮影時刻の関連付けを許す。</summary>
+    internal Assignment[] Run(ObservationInput input, bool samePacketRepeat)
     {
         if (input.Candidates is null)
         {
             throw new InvalidDataException("製品の採用列だけから ER の候補履歴は復元できません。全 ER 構成で記録してください。");
         }
 
-        if (input.Incoming is not { } incoming || incoming.SourceNs <= input.PreviousCameraNs)
+        if (input.Incoming is not { } incoming || incoming.SourceNs < input.PreviousCameraNs ||
+            !samePacketRepeat && incoming.SourceNs == input.PreviousCameraNs)
         {
             return [];
         }

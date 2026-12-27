@@ -24,7 +24,7 @@ public sealed class DebugHostIdentityControlTests
         const string containerId = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         var diagnostics = new ServiceReceiveDiagnostics();
         var deserializer = new DiagnosticTrackerDeserializer(diagnostics);
-        var visionReceiver = new VisionReceiverService(null!, Options.Create(new TrackerOptions()), null!, null!, null!,
+        var visionReceiver = new VisionReceiverService(null!, null!, null!,
             diagnostics, NullLogger<VisionReceiverService>.Instance, new McapHostExecutionFailure());
         visionReceiver.BeginDiagnosticEpoch();
         var staleVisionAttempt = visionReceiver.BeginDiagnosticReceive();
@@ -82,7 +82,7 @@ public sealed class DebugHostIdentityControlTests
         const string containerId = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
         var diagnostics = new ServiceReceiveDiagnostics();
         var deserializer = new DiagnosticTrackerDeserializer(diagnostics);
-        var visionReceiver = new VisionReceiverService(null!, Options.Create(new TrackerOptions()), null!, null!, null!,
+        var visionReceiver = new VisionReceiverService(null!, null!, null!,
             diagnostics, NullLogger<VisionReceiverService>.Instance, new McapHostExecutionFailure());
         visionReceiver.BeginDiagnosticEpoch();
         var socketPath = Path.Combine(Path.GetTempPath(), $"dh-vision-id-{Guid.NewGuid():N}.sock");

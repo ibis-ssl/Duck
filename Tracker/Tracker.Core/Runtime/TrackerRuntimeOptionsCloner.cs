@@ -15,6 +15,7 @@ internal static class TrackerRuntimeOptionsCloner
         return new TrackerRuntimeResolvedOptions
         {
             Enabled = options.Enabled,
+            SelectedWorld = options.SelectedWorld,
             EngineSettings = CloneSettings(options.EngineSettings),
             PublisherOptions = ClonePublisherOptions(options.PublisherOptions),
         };

@@ -57,13 +57,17 @@ public sealed class RuntimeVisionEventTests
         Assert.Equal(1u, await engine.NextAsync(limit.Token));
         await ticks.AdvanceTwiceAsync(limit.Token);
         Assert.Equal(0, store.GetSnapshot().PublishSuccessCount);
+        Assert.Null(store.GetSnapshot().LatestFrame);
 
         Store(buffer, 2);
         Assert.Equal(2u, await engine.NextAsync(limit.Token));
         await ticks.AdvanceTwiceAsync(limit.Token);
         await host.StopAsync(limit.Token);
         var snapshot = store.GetSnapshot();
+        // この実 RuntimeHost fixture では UDP を無効化している。観測確定は送信成功ではない。
         Assert.Equal(1, snapshot.PublishSuccessCount);
+        Assert.Null(snapshot.LatestPublishedFrameNumber);
+        Assert.Null(snapshot.LastPublishedAt);
         Assert.Equal(1u, Assert.Single(Assert.IsType<TrackerFrame>(snapshot.LatestFrame).SourceDetections).SourceFrameNumber);
         Assert.False(engine.HasMore);
     }
@@ -147,7 +151,7 @@ public sealed class RuntimeVisionEventTests
         builder.Configuration["Tracker:Profiles:default:Engine:PublishOnCameraArrival"] = publishOnArrival.ToString();
         builder.Configuration["Tracker:Profiles:default:Engine:ReorderWindowNs"] = "10000000";
         builder.Configuration["Tracker:Profiles:default:Engine:MergeWindowNs"] = "0";
-        builder.Services.AddRuntimeHost(builder.Configuration);
+        builder.Services.AddHistoricalRuntimeHost(builder.Configuration, periodicPublication: false);
         if (errors is not null)
         {
             builder.Services.AddSingleton<ILogger<RuntimeHostLifecycleService>>(errors);

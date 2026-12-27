@@ -4,7 +4,7 @@
 
 ## 目的
 
-`Tracker.Core` に自動レフェリー向けの高品質な追跡エンジンを分離実装し、本番寄りの実行体は `Tracker.RuntimeHost`、デバッグ・診断用の Web UI は `Tracker.DebugHost` として分ける。
+`Tracker.Core` に自動レフェリー向けの高品質な追跡エンジンを分離実装する。本番寄りの実行体は `Tracker.RuntimeHost`、デバッグ・診断用の Web UI は `Tracker.DebugHost` として分ける。
 
 初期目標は次の 4 点に置く。
 
@@ -151,6 +151,8 @@ TIGERs および公式の通信形式の調査結果は次を参照する。
 ## 設定プロファイルの切り替え
 
 [設定プロファイルの切り替えの詳細](Details/tracker-architecture-settings.md#設定プロファイルの切り替え)を参照する。
+
+実行中の画面調整と設定値復元の詳細は[追跡設定調整 詳細設計](../DebugHost/live-tracker-settings-detail-design.md)を参照する。同じ設定内の同値要求では追跡状態を初期化しない。
 
 ## 練習用の観測領域（課題27）
 

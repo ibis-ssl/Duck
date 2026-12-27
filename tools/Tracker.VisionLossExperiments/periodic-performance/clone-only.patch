@@ -1,0 +1,22 @@
+--- a/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs
++++ b/Tracker/Tracker.Core/Engine/TrackerEngine/RobotTrackingSession.cs
+@@ -9,6 +9,9 @@
+     // Experimental query, only in the isolated patched build.
+     public (double X, double Y, double Speed, long ObservationNs)? QueryPeriodicRobot(TrackerTeam team, uint id, long nowNs)
+         => periodicSnapshot?.QueryPeriodicRobot(new RobotKey(team, id), nowNs);
++
++    public object? ClonePeriodicRobot(TrackerTeam team, uint id)
++        => periodicSnapshot?.ClonePeriodicRobot(new RobotKey(team, id));
+ 
+     // 比較時だけ、出力候補が今回実際に採用した撮影を通知する。
+     internal Action<RobotSample>? OnRobotObservation { get; init; }
+@@ -52,6 +55,9 @@
+             return (value.X, value.Y, double.Hypot(value.Vx, value.Vy), copy.OutputObservationNs);
+         }
+ 
++        internal object? ClonePeriodicRobot(RobotKey key)
++            => tracks.TryGetValue(key, out var track) ? track.CopyForReplay() : null;
++
+         internal RobotTrackingSession CopyForReplay()
+         {
+             var copy = new RobotTrackingSession(blocks, comparison)
