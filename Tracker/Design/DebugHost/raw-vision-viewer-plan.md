@@ -451,13 +451,11 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 [^receive-timestamp]: 受信時刻: パケットを受け取った時刻。詳細表示で表示元間の時刻差を確認し、`latest-before snapshot` が選択時点からどれだけ古いかを説明するために使う。
 [^frame-timestamp]: 検出情報や追跡フレームの時刻: 検出情報や追跡フレームに記録された時刻。受信時刻と併せて、表示元同士の比較がどの時刻情報に基づくかを詳細表示で説明する。
 [^geometry-reference]: フィールド形状の参照: フィールド描画に使う形状情報の参照。重ね表示では未加工入力のフィールド形状を優先し、無い場合だけ `Tracked` の形状で代用するため、表示元同士の座標比較の基準を示す。
-[^source-label]: 表示元名: 凡例や詳細表示に出す名前。ユーザーが Layer A/B で、どの未加工入力、自前の追跡結果、外部トラッカーを選んでいるか確認するために使う。
 [^live-store]: ライブ表示で使う状態保存先: 通常の raw vision viewer の現在表示を更新するための保存先。CaptureOn の記録単位を保存する `TrackerPacketSnapshotLogWriter` や補助ファイルの書き込み処理は、この役割に使わない。
 [^accent-color]: 強調色: Layer A/B を見分けるために、マーカーの線や凡例の色見本に使う色。課題 #10 の raw vision viewer の重ね表示では、診断画面の重ね表示と同じ考え方で、重なった層を色で判別できるようにする。
 [^field-rendering-part]: フィールド描画部: フィールドの背景、外周、フィールドの線、ボールとロボットのマーカーを SVG に描く部品の境界。表示元の選択や付随情報の詳細表示ではなく、フィールド上に何をどう描くかを担当する部分を指す。
 [^split-field-component]: 分割表示用のフィールド表示コンポーネント: 分割表示の左右それぞれのフィールドを描くコンポーネント。左右の表示位置と倍率は独立させるが、raw vision のライブ表示と診断画面は同じコンポーネント境界を使う。
 [^overlay-field-component]: 重ね表示用のフィールド表示コンポーネント: 1 つのフィールド上に Layer A/B を重ねて描くコンポーネント。フィールドとフィールド形状を層ごとに描き直さず、物体のマーカーだけを Layer A/B の描画グループとして重ねる。
-[^overlay-field-rendering]: 重ね表示のフィールド描画部: 重ね表示用のフィールド表示コンポーネントと同じ責務範囲を指す。フィールドとフィールド形状を層ごとに描き直さず、物体のマーカーだけを Layer A/B の描画グループとして重ねる。
 [^layer-group]: 描画グループ: 同じフィールド上で Layer A または Layer B に属するボール・ロボットをまとめる SVG の描画要素。各描画要素に表示・非表示や強調色を持たせるが、表示位置の移動・拡大縮小の基準は、重ね表示のフィールド描画部のものを共有する。
 [^viewport-state]: viewport state: フィールドの拡大縮小、表示位置の移動、ドラッグ中の移動量など、画面上でフィールドをどの位置と倍率で見るかを表す状態。重ね表示では層ごとに別々に持たず、1 つの状態を共有する。
 [^split-independent-viewport]: 分割表示の独立した表示位置・倍率: 左右のフィールドが、それぞれ別の表示位置と倍率を持つこと。左右は比較対象を並べる表示なので、片方をドラッグしても、もう片方を自動追従させる要件ではない。
@@ -466,8 +464,6 @@ diagnostics sample tick の周期は、トラッカーの追跡結果の確定�
 [^selected-replay-timeline-tick]: selected replay timeline tick: 診断再生でユーザーが現在選択している、replay timeline 上の基準時点。raw vision、自前トラッカー、外部トラッカーを比較するとき、この時点は表示元ごとに移動させない。
 [^replay-timeline-index]: ReplayTimelineIndex: 診断再生の選択時点を識別する位置番号。`saved-session-alignment` の対応記録と結び付けて、どの時点の比較かを特定する。
 [^saved-session-alignment]: saved-session-alignment: CaptureOn の記録単位に保存された、replay timeline 上の時点と tracker source snapshot の対応記録群。診断再生で外部トラッカーのスナップショットを、同じ選択時点に合わせるために使う。
-[^alignment-sidecar]: alignment sidecar: CaptureOn の記録単位の主ログとは別に保存されるファイル。診断再生で、選択中の replay timeline tick と tracker source snapshot の関係を後から復元するために使う。
-[^alignment-record]: 対応記録: alignment sidecar 内の 1 件の対応付け。診断再生で特定の時点を選んだとき、どの tracker source snapshot を比較に使うかを示す。
 [^selected-tick]: 選択時点: selected replay timeline tick の短縮表現。本文で「選択時点」と書く場合も同じ意味を指す。
 [^latest-before-snapshot]: latest-before snapshot: selected replay timeline tick に対象表示元の対応記録が無い場合に使う、同じ表示元で選択時点以前に存在する最新スナップショット。選択時点より後のものは含めない。再生位置は選択時点のまま固定し、このスナップショットは直前の記録を保持したものとして扱う。
 [^timeline-cursor]: 再生位置: 診断再生画面で現在選ばれている replay timeline 上の位置。`latest-before snapshot` を使う場合でも、再生位置は選択時点のまま動かさない。

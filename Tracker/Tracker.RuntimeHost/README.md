@@ -85,4 +85,4 @@ settings:
 
 上記は物理モデル設定です。過去の実機ログや実行中のAutoRefでの実効係数は未測定です。旧方式のカルマン雑音、可視性閾値、観測のまとめ方、キック判定等の設定は履歴読取用として扱い、ER-Force式には重ねて適用しません。同梱YAMLでは使用する設定だけを記載しています。
 
-詳しくは[ER-Force周期世界の仕様](../Design/RuntimeHost/tracker-publication-modes.md#追跡世界の選択)と[保存結果の再生](../CaptureReplay/README.md#試合録画の通常再生と再計算)を参照してください。
+詳しくは[ER-Force周期世界の仕様](../Design/RuntimeHost/tracker-publication-modes.md#追跡世界の選択)と[保存結果の再生](../Tracker.CaptureReplay/README.md#試合録画の通常再生と再計算)を参照してください。
