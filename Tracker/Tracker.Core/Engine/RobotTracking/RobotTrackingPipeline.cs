@@ -235,14 +235,14 @@ internal sealed class RobotTrackingPipeline(
             : WorldRobotObservationAcceptance.Accepted;
     }
 
-    /// <summary>希望カメラを優先して成熟候補を選び、本体の候補順へ反映し、同一候補の過去と現在を取得する。</summary>
+    /// <summary>希望カメラの成熟候補を先頭に移して照会する。世界公開時だけ確定時刻より古い候補を分離する。</summary>
     internal (RobotPoseQuery? Pose, bool Reversed) QueryForWorld(long queryNs, int? preferredCamera, int minimumObservations, bool publish)
     {
         var eligible = candidates.Where(candidate => candidate.Count >= minimumObservations);
         var candidate = preferredCamera is int camera ? eligible.FirstOrDefault(c => c.Camera == camera) : null;
         candidate ??= eligible.FirstOrDefault();
         if (candidate is null) return (null, false);
-        if (candidate.LastNs > queryNs) return (null, true);
+        if (publish && candidate.LastNs > queryNs) return (null, true);
         if (candidates[0] != candidate)
         {
             candidates.Remove(candidate);
