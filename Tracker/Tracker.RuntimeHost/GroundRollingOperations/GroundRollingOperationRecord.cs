@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Tracker.RuntimeHost;
 
 /// <summary>受付区間と区間内の操作を、文字列表記に依存せず識別する。</summary>
@@ -9,18 +11,45 @@ internal readonly record struct GroundRollingOperationId(Guid Intake, Guid Opera
     internal bool IsValid() => Intake != Guid.Empty && Operation != Guid.Empty;
 }
 
-/// <summary>事前に正規化・認可された設定元に対する、地上減速度の明示設定。</summary>
+/// <summary>明示設定と、値を指定せずに行う二つの復元を区別する。</summary>
+internal enum GroundRollingOperationKind
+{
+    /// <summary>明示した値を設定する。</summary>
+    Set = 1,
+    /// <summary>起動時に確保した設計値へ戻す。</summary>
+    RestoreDesign,
+    /// <summary>指定した確定済みの実変更を取り消す値へ戻す。</summary>
+    RestorePrevious
+}
+
+/// <summary>認可された設定元に対する正規化済みの要求。復元に目標値を含めない。</summary>
 /// <param name="Id">受付区間を含む再送照合用の操作ID。</param>
 /// <param name="Scope">呼び出し元で認可・正規化した設定元の識別子。</param>
 /// <param name="Instance">要求の発行先である追跡処理個体。</param>
 /// <param name="BaseGeneration">要求元が読み取った実効変更の世代。</param>
-/// <param name="Value">要求した地上減速度（m/s²）。</param>
+/// <param name="Value">明示設定の指定値（m/s²）。復元では null。</param>
+/// <param name="Kind">明示設定・設計値復元・確定変更からの復元の区別。</param>
+/// <param name="RestoreSource">復元元の確定変更ID。直前値復元以外では null。</param>
+[method: JsonConstructor]
 internal sealed record GroundRollingOperationRequest(
-    GroundRollingOperationId Id, string Scope, Guid Instance, long BaseGeneration, float Value)
+    GroundRollingOperationId Id, string Scope, Guid Instance, long BaseGeneration, float? Value,
+    GroundRollingOperationKind Kind, GroundRollingOperationId? RestoreSource)
 {
+    /// <summary>地上減速度の値だけを明示して設定する要求を組み立てる。</summary>
+    internal GroundRollingOperationRequest(GroundRollingOperationId id, string scope, Guid instance, long baseGeneration, float value)
+        : this(id, scope, instance, baseGeneration, value, GroundRollingOperationKind.Set, null) { }
+
     /// <summary>永続記録と実効適用に渡せる形式・範囲か確認する。現行個体・世代の照合とは別に行う。</summary>
     internal bool IsValid() => Id.IsValid() && !string.IsNullOrWhiteSpace(Scope)
-        && Instance != Guid.Empty && BaseGeneration >= 0 && BaseGeneration < long.MaxValue && IsValidValue(Value);
+        && Instance != Guid.Empty && BaseGeneration >= 0 && BaseGeneration < long.MaxValue
+        && Kind switch
+        {
+            GroundRollingOperationKind.Set => Value is { } value && IsValidValue(value) && RestoreSource is null,
+            GroundRollingOperationKind.RestoreDesign => Value is null && RestoreSource is null,
+            GroundRollingOperationKind.RestorePrevious => Value is null
+                && RestoreSource is { } source && source.IsValid() && source != Id,
+            _ => false
+        };
 
     /// <summary>内部モデルと同じく、有限かつ非負の減速度だけを許す。</summary>
     internal static bool IsValidValue(float value) => float.IsFinite(value) && value >= 0;
@@ -32,8 +61,11 @@ internal sealed record GroundRollingOperationRequest(
 /// <param name="PreviousValue">受付時に確認した実効減速度（m/s²）。</param>
 /// <param name="RecordedAtUtc">Bを書き始めたUTC時刻。</param>
 /// <param name="SaveOrder">設定元内でのBの保存順。最初は1で、再起動しても引き継ぐ。</param>
+/// <param name="TargetValue">受付側が確定した変更後の候補値（m/s²）。復元の要求値とは区別する。</param>
+/// <param name="Continuity">変更受付時の受信連続区間。同じ受信状態に戻っても区間を再利用しない。</param>
 internal sealed record GroundRollingOperationIntent(
-    int Version, GroundRollingOperationRequest Request, float PreviousValue, DateTimeOffset RecordedAtUtc, long SaveOrder);
+    int Version, GroundRollingOperationRequest Request, float PreviousValue, DateTimeOffset RecordedAtUtc, long SaveOrder,
+    float TargetValue, Guid Continuity);
 
 /// <summary>適用処理が返した確定結果を分類する。</summary>
 internal enum GroundRollingOutcome
@@ -88,7 +120,9 @@ internal enum GroundRollingOperationStatus
     /// <summary>追跡の有効性・受信準備・録画の排他などの受付条件を満たさない。</summary>
     NotReady,
     /// <summary>新規要求が現在の実効値と同じで、変更を開始しない。</summary>
-    Unchanged
+    Unchanged,
+    /// <summary>既知の設計値または現在の実行に適用できる確定変更がない。</summary>
+    RestoreUnavailable
 }
 
 /// <summary>永続確定済みのDだけを結果に含め、保存障害は別に保持する。</summary>

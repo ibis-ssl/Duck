@@ -107,6 +107,7 @@ public sealed partial class SelectedErForceWorldTests
     [InlineData("missing-pair")]
     [InlineData("duplicate-order")]
     [InlineData("old-format")]
+    [InlineData("version-2")]
     [InlineData("wrong-scope")]
     [InlineData("invalid-name")]
     public async Task DurableGroundRollingHistoryReportsScopeCorruptionAndResumesOnValidRecords(string fault)
@@ -144,6 +145,14 @@ public sealed partial class SelectedErForceWorldTests
                 File.WriteAllText(files.Intent(first), JsonSerializer.Serialize(new
                 {
                     Version = 1, firstResult.Intent.Request, firstResult.Intent.PreviousValue, firstResult.Intent.RecordedAtUtc
+                }));
+                break;
+            case "version-2":
+                File.WriteAllText(files.Intent(first), JsonSerializer.Serialize(new
+                {
+                    Version = 2,
+                    Request = new { first.Id, first.Scope, first.Instance, first.BaseGeneration, Value = .26f },
+                    firstResult.Intent.PreviousValue, firstResult.Intent.RecordedAtUtc, firstResult.Intent.SaveOrder
                 }));
                 break;
             case "wrong-scope":
@@ -242,7 +251,8 @@ public sealed partial class SelectedErForceWorldTests
         if (replaceWithFile)
         {
             var conflicting = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version,
-                request with { Value = .20f }, .33f, DateTimeOffset.UnixEpoch, 1);
+                request with { Value = .20f }, .33f, DateTimeOffset.UnixEpoch, 1, .20f,
+                live.Loop.GetGroundRollingMutationState().Continuity);
             File.WriteAllText(path, JsonSerializer.Serialize(conflicting));
             Assert.NotNull(service.ReadHistory().StorageError);
             File.Delete(path);

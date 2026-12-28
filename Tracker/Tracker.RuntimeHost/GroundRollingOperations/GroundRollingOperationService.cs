@@ -44,8 +44,7 @@ internal sealed class GroundRollingOperationService
             {
                 return new(ReadScope()
                     .Where(record => record.Result is null || record.Result.IsConfirmedChange())
-                    .Select(record => new GroundRollingHistoryEntry(record.Intent, record.Result,
-                        record.Intent.Request.Id.Intake == intake && record.Intent.Request.Instance == instance))
+                    .Select(record => new GroundRollingHistoryEntry(record.Intent, record.Result, IsCurrentRun(record.Intent)))
                     .ToArray());
             }
             catch (Exception ex) when (IsStorageFailure(ex))
@@ -81,8 +80,8 @@ internal sealed class GroundRollingOperationService
 
                 if (request.Id.Intake != intake || request.Instance != instance) return Done(GroundRollingOperationStatus.StaleInstance);
                 if (active is not null) return Done(GroundRollingOperationStatus.Busy);
-                long saveOrder;
-                try { saveOrder = (long)ReadScope().Count + 1; }
+                List<(GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> records;
+                try { records = ReadScope(); }
                 catch (Exception ex) when (IsStorageFailure(ex))
                 {
                     return Task.FromResult(new GroundRollingOperationReceipt(GroundRollingOperationStatus.StorageUnavailable, StorageError: ex));
@@ -90,9 +89,20 @@ internal sealed class GroundRollingOperationService
                 state = loop.GetGroundRollingMutationState();
                 if (request.BaseGeneration != state.Generation) return Done(GroundRollingOperationStatus.StaleGeneration);
                 if (state.ReadyLifetime is null) return Done(GroundRollingOperationStatus.NotReady);
-                if (state.Value == request.Value) return Done(GroundRollingOperationStatus.Unchanged);
 
-                var proposed = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, state.Value, clock.GetUtcNow(), saveOrder);
+                var target = request.Kind switch
+                {
+                    GroundRollingOperationKind.Set => request.Value,
+                    GroundRollingOperationKind.RestoreDesign => loop.DesignGroundRollingDeceleration,
+                    GroundRollingOperationKind.RestorePrevious => ResolvePreviousValue(request.RestoreSource!.Value, records, state),
+                    _ => null
+                };
+                if (target is not { } value || !GroundRollingOperationRequest.IsValidValue(value))
+                    return Done(GroundRollingOperationStatus.RestoreUnavailable);
+                if (state.Value == value) return Done(GroundRollingOperationStatus.Unchanged);
+
+                var proposed = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request,
+                    state.Value, clock.GetUtcNow(), (long)records.Count + 1, value == 0 ? 0 : value, state.Continuity);
                 unacceptedWrites.Add(request.Id, (proposed, false));
                 journal.WriteIntent(proposed);
                 if (journal.Read(request.Id) != (proposed, null))
@@ -110,11 +120,35 @@ internal sealed class GroundRollingOperationService
         return ApplyAsync(operation, state);
     }
 
+    /// <summary>選択済みの復元元だけを照合する。自動で別の復元元へ進めない。</summary>
+    private float? ResolvePreviousValue(GroundRollingOperationId source,
+        List<(GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> records, GroundRollingMutationState state)
+    {
+        GroundRollingOperationResult? selected = null;
+        GroundRollingOperationResult? changeTail = null;
+        foreach (var (intent, result) in records)
+        {
+            if (!IsCurrentRun(intent)) continue;
+            // 同じ実行の未確認・飛び番・値の不連続を越えて、古い一致行を採用しない。
+            if (result is null || intent.Request.BaseGeneration != (changeTail?.Generation ?? 0)
+                || changeTail is not null && intent.PreviousValue != changeTail.Value)
+                return null;
+            if (!result.IsConfirmedChange()) continue;
+            changeTail = result;
+            if (intent.Request.Id == source && intent.Continuity == state.Continuity) selected = result;
+        }
+        return changeTail is not null && changeTail.Generation == state.Generation && changeTail.Value == state.Value
+            && selected is not null && selected.Value == state.Value ? selected.PreviousValue : null;
+    }
+
+    /// <summary>受付区間と発行先個体が両方とも現在のものと一致するか確認する。</summary>
+    private bool IsCurrentRun(GroundRollingOperationIntent intent) =>
+        intent.Request.Id.Intake == intake && intent.Request.Instance == instance;
+
     /// <summary>既存の追跡処理から実結果を得て、結果だけを追跡の同期境界外で確定する。</summary>
     private async Task<GroundRollingOperationReceipt> ApplyAsync(ActiveOperation operation, GroundRollingMutationState state)
     {
-        var request = operation.Intent.Request;
-        var actual = await loop.RequestGroundRollingDecelerationAsync(request.Value, this, state).ConfigureAwait(false);
+        var actual = await loop.RequestGroundRollingDecelerationAsync(operation.Intent.TargetValue, this, state).ConfigureAwait(false);
         lock (controlGate)
         {
             var outcome = actual.Application.HasValue ? GroundRollingOutcome.Applied
@@ -181,10 +215,18 @@ internal sealed class GroundRollingOperationService
         }
 
         records.Sort((left, right) => left.Intent.SaveOrder.CompareTo(right.Intent.SaveOrder));
+        var earlierChanges = new Dictionary<GroundRollingOperationId, GroundRollingOperationResult>();
         for (var index = 0; index < records.Count; index++)
         {
-            if (records[index].Intent.SaveOrder != (long)index + 1)
+            var (intent, result) = records[index];
+            if (intent.SaveOrder != (long)index + 1)
                 throw new InvalidDataException("地上減速度の変更意図の保存順が欠落または重複しています。");
+            if (intent.Request.RestoreSource is { } id && (!earlierChanges.TryGetValue(id, out var source)
+                || source.Intent.Request.Instance != intent.Request.Instance || source.Intent.Continuity != intent.Continuity
+                || source.Generation > intent.Request.BaseGeneration || source.Value != intent.PreviousValue
+                || source.PreviousValue != intent.TargetValue))
+                throw new InvalidDataException("地上減速度の変更意図と復元元の確定変更が一致しません。");
+            if (result?.IsConfirmedChange() == true) earlierChanges.Add(intent.Request.Id, result);
         }
         foreach (var record in records) observed[record.Intent.Request.Id] = record;
         listed.Clear();

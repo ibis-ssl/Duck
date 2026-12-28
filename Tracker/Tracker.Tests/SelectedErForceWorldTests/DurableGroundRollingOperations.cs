@@ -104,7 +104,7 @@ public sealed partial class SelectedErForceWorldTests
         var reply = await service.SubmitAsync(first);
         var result = Assert.IsType<GroundRollingOperationResult>(reply.Result);
         Assert.Null(result.InternalCutoffNs);
-        Assert.Equal(0, BitConverter.SingleToInt32Bits(result.Intent.Request.Value));
+        Assert.Equal(0, BitConverter.SingleToInt32Bits(Assert.IsType<float>(result.Intent.Request.Value)));
         Assert.Equal(reply, await service.SubmitAsync(first with { Value = 0f }));
         Assert.True(result.IsConfirmedChange());
         Assert.Equal(GroundRollingOperationStatus.Unchanged, (await service.SubmitAsync(files.Request(0f, 1))).Status);
@@ -252,6 +252,7 @@ public sealed partial class SelectedErForceWorldTests
         live.Loop.SetVisionReceiverLifetime(lifetime.Token);
         var request = files.Request(.26f);
         var other = files.Request(.30f);
+        var continuity = live.Loop.GetGroundRollingMutationState().Continuity;
         var path = fault == "orphan" ? files.Result(request) : files.Intent(request);
         if (fault == "unreadable") Directory.CreateDirectory(path);
         else File.WriteAllText(path, fault switch
@@ -259,9 +260,9 @@ public sealed partial class SelectedErForceWorldTests
             "malformed" => "{",
             "missing-required" => "{}",
             "wrong-id" => System.Text.Json.JsonSerializer.Serialize(
-                new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, other, .33f, TimeProvider.System.GetUtcNow(), 1)),
+                new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, other, .33f, TimeProvider.System.GetUtcNow(), 1, .30f, continuity)),
             _ => System.Text.Json.JsonSerializer.Serialize(new GroundRollingOperationResult(
-                new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, .33f, TimeProvider.System.GetUtcNow(), 1),
+                new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, .33f, TimeProvider.System.GetUtcNow(), 1, .26f, continuity),
                 GroundRollingOutcome.Applied, .33f, .26f, 1, null, TimeProvider.System.GetUtcNow()))
         });
         var first = await service.SubmitAsync(request);
@@ -488,6 +489,10 @@ public sealed partial class SelectedErForceWorldTests
         /// <summary>現在の試験実行を宛先とする未使用IDの要求を作る。</summary>
         internal GroundRollingOperationRequest Request(float value, long generation = 0) =>
             new(new(intake, Guid.NewGuid()), Scope, instance, generation, value);
+        /// <summary>目標値を指定せず、設計値か確定変更のIDだけを使う復元要求を作る。</summary>
+        internal GroundRollingOperationRequest RestoreRequest(long generation, GroundRollingOperationId? source = null) =>
+            new(new(intake, Guid.NewGuid()), Scope, instance, generation, null,
+                source is null ? GroundRollingOperationKind.RestoreDesign : GroundRollingOperationKind.RestorePrevious, source);
         /// <summary>Bの確定名を取得して保存・障害の状態を実ファイルで確認する。</summary>
         internal string Intent(GroundRollingOperationRequest request) => Record(request, "intent");
         /// <summary>Dの独立した確定名を取得して保存・障害の状態を実ファイルで確認する。</summary>

@@ -61,7 +61,7 @@ public sealed partial class RuntimeHostOperationLoop
         RuntimeMatchRecordingSession? recordingSession,
         IOptionsMonitor<RuntimeTrackerOptions>? liveOptions = null,
         TimeProvider? timeProvider = null, IOptionsMonitor<RuntimeHostOptions>? liveHostOptions = null,
-        bool recordingConfigured = false)
+        bool recordingConfigured = false, RuntimeBallModelStartupValues? startupModels = null)
     {
         this.packetBuffer = packetBuffer;
         this.trackerCoordinator = trackerCoordinator;
@@ -73,6 +73,9 @@ public sealed partial class RuntimeHostOperationLoop
         this.liveHostOptions = liveHostOptions;
         this.recordingConfigured = recordingConfigured;
         effectiveRollingDeceleration = (float)(resolvedOptions.SelectedWorld?.RollingDeceleration ?? 0);
+        if (startupModels is { DesignModel: { } design } && startupModels.ProfileName == resolvedOptions.EngineSettings.ProfileName
+            && startupModels.StartupModel == resolvedOptions.SelectedWorld)
+            DesignGroundRollingDeceleration = (float)design.RollingDeceleration;
     }
 
     /// <summary>

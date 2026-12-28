@@ -7,10 +7,14 @@ public sealed partial class RuntimeHostOperationLoop
 {
     private readonly bool recordingConfigured;
     private CancellationToken? visionReceiverLifetime;
+    private Guid rollingDecelerationContinuity;
     private (float Value, Action<GroundRollingMutationResult> Complete)? pendingRollingDeceleration;
     private GroundRollingOperationService? rollingOperationOwner;
     private float effectiveRollingDeceleration;
     private long rollingDecelerationGeneration;
+
+    /// <summary>起動時に選択された世界について確保した地上減速度の設計値。来歴がなければ null。</summary>
+    internal float? DesignGroundRollingDeceleration { get; }
 
     /// <summary>待受開始後で、受信の停止要求が届いていないことを示す。</summary>
     internal bool VisionReceiverReady
@@ -23,10 +27,14 @@ public sealed partial class RuntimeHostOperationLoop
     {
         lock (gate)
         {
-            if (visionReceiverLifetime != lifetime && pendingRollingDeceleration is { } pending)
+            if (visionReceiverLifetime != lifetime)
             {
-                pendingRollingDeceleration = null;
-                pending.Complete(CompleteRollingDeceleration(null, stopped: true));
+                rollingDecelerationContinuity = Guid.NewGuid();
+                if (pendingRollingDeceleration is { } pending)
+                {
+                    pendingRollingDeceleration = null;
+                    pending.Complete(CompleteRollingDeceleration(null, stopped: true));
+                }
             }
             visionReceiverLifetime = lifetime;
         }
@@ -47,7 +55,8 @@ public sealed partial class RuntimeHostOperationLoop
     internal GroundRollingMutationState GetGroundRollingMutationState()
     {
         lock (gate)
-            return new(effectiveRollingDeceleration, rollingDecelerationGeneration, ReadyRollingDecelerationLifetime());
+            return new(effectiveRollingDeceleration, rollingDecelerationGeneration, ReadyRollingDecelerationLifetime(),
+                rollingDecelerationContinuity);
     }
 
     /// <summary>永続受付のない実行で地上減速度を設定する。未適用・受付不可は null を返す。</summary>
@@ -77,7 +86,8 @@ public sealed partial class RuntimeHostOperationLoop
         {
             var ready = ReadyRollingDecelerationLifetime();
             var stopped = visionReceiverLifetime is not { IsCancellationRequested: false }
-                || expected is { } request && request.ReadyLifetime != visionReceiverLifetime;
+                || expected is { } request && (request.ReadyLifetime != visionReceiverLifetime
+                    || request.Continuity != rollingDecelerationContinuity);
             if (!ReferenceEquals(owner, rollingOperationOwner) || ready is not { } lifetime || stopped
                 || expected is { } state && (state.Generation != rollingDecelerationGeneration || state.Value != effectiveRollingDeceleration))
                 return Task.FromResult(select(CompleteRollingDeceleration(null, stopped)));

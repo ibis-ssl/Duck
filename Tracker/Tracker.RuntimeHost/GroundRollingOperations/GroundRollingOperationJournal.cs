@@ -6,8 +6,8 @@ namespace Tracker.RuntimeHost;
 /// <summary>呼び出し元が確保した設定元専用ディレクトリに、変更意図と反映根拠を別々に追記する。</summary>
 internal sealed class GroundRollingOperationJournal(string directory, string scope)
 {
-    /// <summary>Bの保存順を必須とする未公開の操作控え形式版。</summary>
-    internal const int Version = 2;
+    /// <summary>操作種別・復元元・解決済み候補値・受信連続区間を必須とする未公開の操作控え形式版。</summary>
+    internal const int Version = 3;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         AllowDuplicateProperties = false,
@@ -23,7 +23,10 @@ internal sealed class GroundRollingOperationJournal(string directory, string sco
         var result = ReadFile<GroundRollingOperationResult>(RecordPath(id, "result"));
         if (intent is not null && (intent.Version != Version || intent.Request is null || !intent.Request.IsValid()
             || intent.Request.Id != id || intent.Request.Scope != scope || intent.RecordedAtUtc.Offset != TimeSpan.Zero || intent.SaveOrder <= 0
-            || !GroundRollingOperationRequest.IsValidValue(intent.PreviousValue) || intent.PreviousValue == intent.Request.Value))
+            || intent.Continuity == Guid.Empty || !GroundRollingOperationRequest.IsValidValue(intent.PreviousValue)
+            || !GroundRollingOperationRequest.IsValidValue(intent.TargetValue) || intent.PreviousValue == intent.TargetValue
+            || intent.Request.Kind == GroundRollingOperationKind.Set && intent.Request.Value != intent.TargetValue
+            || intent.Request.RestoreSource is { } source && source.Intake != id.Intake))
             throw new InvalidDataException("地上減速度の変更意図を検証できません。");
         if (result is not null && (intent is null || !Matches(intent, result)))
             throw new InvalidDataException("地上減速度の反映根拠と変更意図が一致しません。");
@@ -85,7 +88,7 @@ internal sealed class GroundRollingOperationJournal(string directory, string sco
         return result.Outcome switch
         {
             GroundRollingOutcome.Applied =>
-                result.Value == intent.Request.Value && result.Generation == intent.Request.BaseGeneration + 1,
+                result.Value == intent.TargetValue && result.Generation == intent.Request.BaseGeneration + 1,
             GroundRollingOutcome.Stopped or GroundRollingOutcome.NotApplied =>
                 result.Value == intent.PreviousValue && result.Generation == intent.Request.BaseGeneration && result.InternalCutoffNs is null,
             _ => false
