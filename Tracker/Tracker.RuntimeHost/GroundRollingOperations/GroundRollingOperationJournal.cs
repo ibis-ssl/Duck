@@ -6,8 +6,8 @@ namespace Tracker.RuntimeHost;
 /// <summary>呼び出し元が確保した設定元専用ディレクトリに、変更意図と反映根拠を別々に追記する。</summary>
 internal sealed class GroundRollingOperationJournal(string directory, string scope)
 {
-    /// <summary>地上減速度の操作控えの形式版。</summary>
-    internal const int Version = 1;
+    /// <summary>Bの保存順を必須とする未公開の操作控え形式版。</summary>
+    internal const int Version = 2;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         AllowDuplicateProperties = false,
@@ -22,12 +22,34 @@ internal sealed class GroundRollingOperationJournal(string directory, string sco
         var intent = ReadFile<GroundRollingOperationIntent>(RecordPath(id, "intent"));
         var result = ReadFile<GroundRollingOperationResult>(RecordPath(id, "result"));
         if (intent is not null && (intent.Version != Version || intent.Request is null || !intent.Request.IsValid()
-            || intent.Request.Id != id || intent.Request.Scope != scope || intent.RecordedAtUtc.Offset != TimeSpan.Zero
+            || intent.Request.Id != id || intent.Request.Scope != scope || intent.RecordedAtUtc.Offset != TimeSpan.Zero || intent.SaveOrder <= 0
             || !GroundRollingOperationRequest.IsValidValue(intent.PreviousValue) || intent.PreviousValue == intent.Request.Value))
             throw new InvalidDataException("地上減速度の変更意図を検証できません。");
         if (result is not null && (intent is null || !Matches(intent, result)))
             throw new InvalidDataException("地上減速度の反映根拠と変更意図が一致しません。");
         return (intent, result);
+    }
+
+    /// <summary>専用ディレクトリの確定名を列挙する。名前が不正な控えやディレクトリ読取障害も伝える。</summary>
+    internal IEnumerable<(GroundRollingOperationId Id, bool IsIntent)> EnumerateRecordNames()
+    {
+        foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+        {
+            var name = Path.GetFileName(path);
+            var hasIntent = name.EndsWith(".intent.json", StringComparison.OrdinalIgnoreCase);
+            var hasResult = name.EndsWith(".result.json", StringComparison.OrdinalIgnoreCase);
+            if (!hasIntent && !hasResult) continue;
+
+            if (name.Length != 65 + ".intent.json".Length || name[32] != '-'
+                || !Guid.TryParseExact(name.AsSpan(0, 32), "N", out var intake)
+                || !Guid.TryParseExact(name.AsSpan(33, 32), "N", out var operation))
+                throw new InvalidDataException("地上減速度の操作記録の確定名を解釈できません。");
+
+            var id = new GroundRollingOperationId(intake, operation);
+            if (!id.IsValid() || name != Path.GetFileName(RecordPath(id, hasIntent ? "intent" : "result")))
+                throw new InvalidDataException("地上減速度の操作記録の確定名が正規形ではありません。");
+            yield return (id, hasIntent);
+        }
     }
 
     /// <summary>適用に先立ち、元の意図を上書きせずに作成する。</summary>

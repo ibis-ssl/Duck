@@ -98,6 +98,7 @@ public sealed partial class SelectedErForceWorldTests
         Assert.Equal(GroundRollingOperationStatus.Unchanged, (await service.SubmitAsync(request)).Status);
         Assert.Equal(GroundRollingOperationStatus.InvalidRequest, (await service.SubmitAsync(request with { Value = float.NaN })).Status);
         Assert.Empty(Directory.EnumerateFileSystemEntries(files.DirectoryName));
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<GroundRollingHistoryEntry>>(service.ReadHistory().Entries));
 
         var first = files.Request(-0f);
         var reply = await service.SubmitAsync(first);
@@ -129,8 +130,11 @@ public sealed partial class SelectedErForceWorldTests
         Assert.True(File.Exists(files.Intent(request)));
         Assert.False(task.IsCompleted);
         var restarted = CreateRollingDecelerationFixture(new Clock(), .33);
-        var reconstructed = files.Open(restarted.Loop, clock, newRun: true);
+        var (reconstructed, nextRequest) = files.OpenNewRun(restarted.Loop, clock, .30f);
         Assert.Equal(GroundRollingOperationStatus.Unconfirmed, (await reconstructed.SubmitAsync(request)).Status);
+        var pending = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<GroundRollingHistoryEntry>>(reconstructed.ReadHistory().Entries));
+        Assert.Null(pending.ConfirmedChange);
+        Assert.False(pending.IsCurrentRun);
         Assert.Equal(.33f, restarted.Loop.GetGroundRollingMutationState().Value);
         lifetime.Cancel();
         live.Loop.SetVisionReceiverLifetime(null);
@@ -144,6 +148,12 @@ public sealed partial class SelectedErForceWorldTests
         Assert.Equal(.33f, live.Loop.GetGroundRollingMutationState().Value);
         Assert.Equal(0, live.Sink.Attempts);
         Assert.Equal(reply, await reconstructed.SubmitAsync(request));
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<GroundRollingHistoryEntry>>(reconstructed.ReadHistory().Entries));
+        using var newLifetime = new CancellationTokenSource();
+        restarted.Loop.SetVisionReceiverLifetime(newLifetime.Token);
+        var applied = Assert.IsType<GroundRollingOperationResult>((await reconstructed.SubmitAsync(nextRequest)).Result);
+        Assert.Equal(2L, applied.Intent.SaveOrder);
+        Assert.Equal(applied, Assert.Single(ReadGroundRollingHistory(reconstructed)).ConfirmedChange);
     }
 
     /// <summary>選択世界の障害で確定未適用となった場合、受信停止とは異なる控えを残す。</summary>
@@ -166,6 +176,7 @@ public sealed partial class SelectedErForceWorldTests
         Assert.False(result.IsConfirmedChange());
         Assert.True(live.Loop.VisionReceiverReady);
         Assert.Equal((.33f, .33f, 0L), (result.PreviousValue, result.Value, result.Generation));
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<GroundRollingHistoryEntry>>(service.ReadHistory().Entries));
     }
 
     /// <summary>Dの保存障害で適用を戻さない。同一IDだけが保存を再試行でき、新実行はBだけから成功とみなさない。</summary>
@@ -246,9 +257,9 @@ public sealed partial class SelectedErForceWorldTests
             "malformed" => "{",
             "missing-required" => "{}",
             "wrong-id" => System.Text.Json.JsonSerializer.Serialize(
-                new GroundRollingOperationIntent(1, other, .33f, TimeProvider.System.GetUtcNow())),
+                new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, other, .33f, TimeProvider.System.GetUtcNow(), 1)),
             _ => System.Text.Json.JsonSerializer.Serialize(new GroundRollingOperationResult(
-                new GroundRollingOperationIntent(1, request, .33f, TimeProvider.System.GetUtcNow()),
+                new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, .33f, TimeProvider.System.GetUtcNow(), 1),
                 GroundRollingOutcome.Applied, .33f, .26f, 1, null, TimeProvider.System.GetUtcNow()))
         });
         var first = await service.SubmitAsync(request);
@@ -464,6 +475,13 @@ public sealed partial class SelectedErForceWorldTests
         /// <summary>同じ保存先で受付区間と個体を維持し、新実行の指定時だけ双方を更新する。</summary>
         internal GroundRollingOperationService Open(RuntimeHostOperationLoop loop, TimeProvider clock, bool newRun = false) =>
             new(loop, DirectoryName, Scope, newRun ? Guid.NewGuid() : intake, newRun ? Guid.NewGuid() : instance, clock);
+        /// <summary>再生成したサービスに新しい実行へ宛てた要求も送る試験用に、実行IDを揃える。</summary>
+        internal (GroundRollingOperationService Service, GroundRollingOperationRequest Request) OpenNewRun(
+            RuntimeHostOperationLoop loop, TimeProvider clock, float value)
+        {
+            GroundRollingOperationRequest request = new(new(Guid.NewGuid(), Guid.NewGuid()), Scope, Guid.NewGuid(), 0, value);
+            return (new(loop, DirectoryName, Scope, request.Id.Intake, request.Instance, clock), request);
+        }
         /// <summary>現在の試験実行を宛先とする未使用IDの要求を作る。</summary>
         internal GroundRollingOperationRequest Request(float value, long generation = 0) =>
             new(new(intake, Guid.NewGuid()), Scope, instance, generation, value);

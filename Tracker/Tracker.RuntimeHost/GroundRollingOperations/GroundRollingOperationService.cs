@@ -14,6 +14,7 @@ internal sealed class GroundRollingOperationService
     private readonly TimeProvider clock;
     private readonly HashSet<GroundRollingOperationId> unreadable = [];
     private readonly Dictionary<GroundRollingOperationId, (GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> observed = [];
+    private readonly Dictionary<GroundRollingOperationId, (bool HasIntent, bool HasResult)> listed = [];
     private readonly Dictionary<GroundRollingOperationId, GroundRollingOperationIntent> unacceptedWrites = [];
     private ActiveOperation? active;
 
@@ -31,6 +32,26 @@ internal sealed class GroundRollingOperationService
         this.clock = clock ?? TimeProvider.System;
         journal = new(Path.GetFullPath(directory), scope);
         loop.AttachGroundRollingOperationService(this);
+    }
+
+    /// <summary>認可済みの設定元の実変更と反映未確認を、起動をまたいでBの保存順で返す。</summary>
+    internal GroundRollingHistoryRead ReadHistory()
+    {
+        lock (controlGate)
+        {
+            try
+            {
+                return new(ReadScope()
+                    .Where(record => record.Result is null || record.Result.IsConfirmedChange())
+                    .Select(record => new GroundRollingHistoryEntry(record.Intent, record.Result,
+                        record.Intent.Request.Id.Intake == intake && record.Intent.Request.Instance == instance))
+                    .ToArray());
+            }
+            catch (Exception ex) when (IsStorageFailure(ex))
+            {
+                return new(null, ex);
+            }
+        }
     }
 
     /// <summary>既知IDを先に照合し、新規の実変更だけを保存してから適用する。</summary>
@@ -59,17 +80,18 @@ internal sealed class GroundRollingOperationService
 
                 if (request.Id.Intake != intake || request.Instance != instance) return Done(GroundRollingOperationStatus.StaleInstance);
                 if (active is not null) return Done(GroundRollingOperationStatus.Busy);
-                foreach (var id in unreadable.ToArray())
+                long saveOrder;
+                try { saveOrder = (long)ReadScope().Count + 1; }
+                catch (Exception ex) when (IsStorageFailure(ex))
                 {
-                    try { _ = Read(id); }
-                    catch (Exception ex) when (IsStorageFailure(ex)) { return Task.FromResult(Unavailable(id, ex)); }
+                    return Task.FromResult(new GroundRollingOperationReceipt(GroundRollingOperationStatus.StorageUnavailable, StorageError: ex));
                 }
                 state = loop.GetGroundRollingMutationState();
                 if (request.BaseGeneration != state.Generation) return Done(GroundRollingOperationStatus.StaleGeneration);
                 if (state.ReadyLifetime is null) return Done(GroundRollingOperationStatus.NotReady);
                 if (state.Value == request.Value) return Done(GroundRollingOperationStatus.Unchanged);
 
-                var proposed = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, state.Value, clock.GetUtcNow());
+                var proposed = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, state.Value, clock.GetUtcNow(), saveOrder);
                 unacceptedWrites.Add(request.Id, proposed);
                 journal.WriteIntent(proposed);
                 if (journal.Read(request.Id) != (proposed, null))
@@ -131,10 +153,51 @@ internal sealed class GroundRollingOperationService
         }
     }
 
+    /// <summary>受付境界内で既知IDと全確定名を照合し、欠落・重複のないBだけを保存順で返す。</summary>
+    private List<(GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> ReadScope()
+    {
+        // 一覧の照合が失敗しても、確認済みの確定名が消えただけでは空とみなさない。
+        foreach (var (id, isIntent) in journal.EnumerateRecordNames())
+        {
+            var known = listed.GetValueOrDefault(id);
+            listed[id] = (known.HasIntent || isIntent, known.HasResult || !isIntent);
+        }
+        List<(GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> records = [];
+        foreach (var id in listed.Keys.Concat(observed.Keys).Concat(unreadable).Distinct().ToArray())
+        {
+            try
+            {
+                var (intent, result) = Read(id, remember: false);
+                if (unreadable.Contains(id))
+                    throw new InvalidDataException("処理中の地上減速度の反映根拠を照合できません。");
+                if (intent is not null) records.Add((intent, result));
+            }
+            catch (Exception ex) when (IsStorageFailure(ex))
+            {
+                unreadable.Add(id);
+                throw;
+            }
+        }
+
+        records.Sort((left, right) => left.Intent.SaveOrder.CompareTo(right.Intent.SaveOrder));
+        for (var index = 0; index < records.Count; index++)
+        {
+            if (records[index].Intent.SaveOrder != (long)index + 1)
+                throw new InvalidDataException("地上減速度の変更意図の保存順が欠落または重複しています。");
+        }
+        foreach (var record in records) observed[record.Intent.Request.Id] = record;
+        listed.Clear();
+        return records;
+    }
+
     /// <summary>観測済みの記録を保護し、確定根拠または適用前失敗の証明が揃ったときだけ読取障害を解除する。</summary>
-    private (GroundRollingOperationIntent?, GroundRollingOperationResult?) Read(GroundRollingOperationId id)
+    private (GroundRollingOperationIntent?, GroundRollingOperationResult?) Read(
+        GroundRollingOperationId id, bool remember = true)
     {
         var (intent, result) = journal.Read(id);
+        var (expectIntent, expectResult) = listed.GetValueOrDefault(id);
+        if ((expectIntent && intent is null) || (expectResult && result is null))
+            throw new InvalidDataException("列挙した地上減速度の操作記録を読み戻せません。");
         if (observed.TryGetValue(id, out var prior)
             && (intent != prior.Intent || prior.Result is not null && result != prior.Result))
             throw new InvalidDataException("観測済みの地上減速度の操作記録と一致しません。");
@@ -157,7 +220,7 @@ internal sealed class GroundRollingOperationService
             throw new InvalidDataException("地上減速度の操作の反映根拠を照合できません。");
         }
 
-        if (intent is not null) observed[id] = (intent, result);
+        if (remember && intent is not null) observed[id] = (intent, result);
         unreadable.Remove(id);
         return (intent, result);
     }

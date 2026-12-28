@@ -31,8 +31,9 @@ internal sealed record GroundRollingOperationRequest(
 /// <param name="Request">操作IDを含む正規化済みの要求。</param>
 /// <param name="PreviousValue">受付時に確認した実効減速度（m/s²）。</param>
 /// <param name="RecordedAtUtc">Bを書き始めたUTC時刻。</param>
+/// <param name="SaveOrder">設定元内でのBの保存順。最初は1で、再起動しても引き継ぐ。</param>
 internal sealed record GroundRollingOperationIntent(
-    int Version, GroundRollingOperationRequest Request, float PreviousValue, DateTimeOffset RecordedAtUtc);
+    int Version, GroundRollingOperationRequest Request, float PreviousValue, DateTimeOffset RecordedAtUtc, long SaveOrder);
 
 /// <summary>適用処理が返した確定結果を分類する。</summary>
 internal enum GroundRollingOutcome
@@ -96,3 +97,15 @@ internal enum GroundRollingOperationStatus
 /// <param name="StorageError">保存・読取・照合で発生した内部障害。</param>
 internal readonly record struct GroundRollingOperationReceipt(
     GroundRollingOperationStatus Status, GroundRollingOperationResult? Result = null, Exception? StorageError = null);
+
+/// <summary>確定変更または反映未確認を表示するための行。復元可否はここでは決めない。</summary>
+/// <param name="Intent">保存順・設定元・変更前後の値を保持するB。</param>
+/// <param name="ConfirmedChange">実効値が変わったことを確認したD。Bだけの場合は null。</param>
+/// <param name="IsCurrentRun">発行個体と受付区間が現在の実行と一致するときだけ true。</param>
+internal sealed record GroundRollingHistoryEntry(
+    GroundRollingOperationIntent Intent, GroundRollingOperationResult? ConfirmedChange, bool IsCurrentRun);
+
+/// <summary>設定元の履歴読取結果。照合不能を空の履歴と区別する。</summary>
+/// <param name="Entries">Bの保存順で並べた行。照合不能では null。</param>
+/// <param name="StorageError">結果を読み取れなかった理由。正常時は null。</param>
+internal sealed record GroundRollingHistoryRead(IReadOnlyList<GroundRollingHistoryEntry>? Entries, Exception? StorageError = null);
