@@ -12,10 +12,11 @@ internal sealed class GroundRollingOperationService
     private readonly Guid intake;
     private readonly Guid instance;
     private readonly TimeProvider clock;
-    private readonly HashSet<GroundRollingOperationId> unreadable = [];
+    // trueはDも読み戻す必要がある障害、falseはBだけの復旧で照合できる障害。
+    private readonly Dictionary<GroundRollingOperationId, bool> unreadable = [];
     private readonly Dictionary<GroundRollingOperationId, (GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> observed = [];
     private readonly Dictionary<GroundRollingOperationId, (bool HasIntent, bool HasResult)> listed = [];
-    private readonly Dictionary<GroundRollingOperationId, GroundRollingOperationIntent> unacceptedWrites = [];
+    private readonly Dictionary<GroundRollingOperationId, (GroundRollingOperationIntent Intent, bool SeenFile)> unacceptedWrites = [];
     private ActiveOperation? active;
 
     /// <summary>認可済み設定元専用の既存ディレクトリと、この実行の受付区間・個体を受け取る。</summary>
@@ -92,7 +93,7 @@ internal sealed class GroundRollingOperationService
                 if (state.Value == request.Value) return Done(GroundRollingOperationStatus.Unchanged);
 
                 var proposed = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, state.Value, clock.GetUtcNow(), saveOrder);
-                unacceptedWrites.Add(request.Id, proposed);
+                unacceptedWrites.Add(request.Id, (proposed, false));
                 journal.WriteIntent(proposed);
                 if (journal.Read(request.Id) != (proposed, null))
                     return Task.FromResult(Unavailable(request.Id, new InvalidDataException("地上減速度の変更意図を確定できません。")));
@@ -163,18 +164,18 @@ internal sealed class GroundRollingOperationService
             listed[id] = (known.HasIntent || isIntent, known.HasResult || !isIntent);
         }
         List<(GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> records = [];
-        foreach (var id in listed.Keys.Concat(observed.Keys).Concat(unreadable).Distinct().ToArray())
+        foreach (var id in listed.Keys.Concat(observed.Keys).Concat(unreadable.Keys).Distinct().ToArray())
         {
             try
             {
                 var (intent, result) = Read(id, remember: false);
-                if (unreadable.Contains(id))
+                if (unreadable.ContainsKey(id))
                     throw new InvalidDataException("処理中の地上減速度の反映根拠を照合できません。");
                 if (intent is not null) records.Add((intent, result));
             }
             catch (Exception ex) when (IsStorageFailure(ex))
             {
-                unreadable.Add(id);
+                RememberFailure(id);
                 throw;
             }
         }
@@ -190,14 +191,11 @@ internal sealed class GroundRollingOperationService
         return records;
     }
 
-    /// <summary>観測済みの記録を保護し、確定根拠または適用前失敗の証明が揃ったときだけ読取障害を解除する。</summary>
+    /// <summary>観測済みのB/Dを保護し、予約の証明または障害時に必要と判明した記録で読取障害を解除する。</summary>
     private (GroundRollingOperationIntent?, GroundRollingOperationResult?) Read(
         GroundRollingOperationId id, bool remember = true)
     {
         var (intent, result) = journal.Read(id);
-        var (expectIntent, expectResult) = listed.GetValueOrDefault(id);
-        if ((expectIntent && intent is null) || (expectResult && result is null))
-            throw new InvalidDataException("列挙した地上減速度の操作記録を読み戻せません。");
         if (observed.TryGetValue(id, out var prior)
             && (intent != prior.Intent || prior.Result is not null && result != prior.Result))
             throw new InvalidDataException("観測済みの地上減速度の操作記録と一致しません。");
@@ -206,18 +204,32 @@ internal sealed class GroundRollingOperationService
         if (isActive && result is not null && result != active!.Result)
             throw new InvalidDataException("処理中の操作の反映根拠と一致しません。");
 
+        var (expectIntent, expectResult) = listed.GetValueOrDefault(id);
+        var isRetryingResult = isActive && active!.Result is not null && intent == active.Intent;
+        if (expectResult && result is null && !isRetryingResult)
+            throw new InvalidDataException("列挙した地上減速度の反映根拠を読み戻せません。");
+
         if (unacceptedWrites.TryGetValue(id, out var proposed))
         {
             // 空を確認してBを書き始めたが、Cへ進んでいない場合に限って未受付を証明できる。
-            if ((intent is not null && intent != proposed) || result is not null)
+            if (intent is not null) unacceptedWrites[id] = (proposed.Intent, true);
+            if (result is not null) listed[id] = (true, true);
+            if ((intent is not null && intent != proposed.Intent) || result is not null
+                || (proposed.SeenFile && intent is null))
                 throw new InvalidDataException("未受付の操作の変更意図と一致しません。");
             unacceptedWrites.Remove(id);
+            if (intent is null) listed.Remove(id);
         }
-        else if (unreadable.Contains(id) && result is null)
+        else if (expectIntent && intent is null)
+        {
+            throw new InvalidDataException("列挙した地上減速度の変更意図を読み戻せません。");
+        }
+        else if (unreadable.TryGetValue(id, out var requiresResult) && result is null)
         {
             // 現在の予約は正しいBからDだけを再試行できるが、他の操作には開放しない。
-            if (isActive && intent == active!.Intent) return (intent, null);
-            throw new InvalidDataException("地上減速度の操作の反映根拠を照合できません。");
+            if (isRetryingResult) return (intent, null);
+            if (requiresResult || intent is null)
+                throw new InvalidDataException("地上減速度の操作の反映根拠を照合できません。");
         }
 
         if (remember && intent is not null) observed[id] = (intent, result);
@@ -228,8 +240,30 @@ internal sealed class GroundRollingOperationService
     /// <summary>照合不能なIDを保持し、成否を確定せず保存障害を返す。</summary>
     private GroundRollingOperationReceipt Unavailable(GroundRollingOperationId id, Exception error)
     {
-        unreadable.Add(id);
+        RememberFailure(id);
         return new(GroundRollingOperationStatus.StorageUnavailable, StorageError: error);
+    }
+
+    /// <summary>障害時のB・Dの存在を保持し、Bだけと確認できた場合に限りBだけの復旧を認める。</summary>
+    private void RememberFailure(GroundRollingOperationId id)
+    {
+        var requiresResult = unreadable.GetValueOrDefault(id);
+        try
+        {
+            var known = listed.GetValueOrDefault(id);
+            var current = journal.ReadRecordPresence(id);
+            if (current.IntentIsFile && unacceptedWrites.TryGetValue(id, out var proposed))
+                unacceptedWrites[id] = (proposed.Intent, true);
+            var names = (HasIntent: known.HasIntent || current.HasIntent, HasResult: known.HasResult || current.HasResult);
+            if (names.HasIntent || names.HasResult) listed[id] = names;
+            requiresResult |= names.HasResult || !(names.HasIntent || observed.ContainsKey(id));
+        }
+        catch (Exception ex) when (IsStorageFailure(ex))
+        {
+            // 名前の有無さえ不明なら、Dがなかったとは判定しない。
+            requiresResult = true;
+        }
+        unreadable[id] = requiresResult;
     }
 
     /// <summary>追跡を止めずに受付内で処理する保存・読取・記録検証の障害を分類する。</summary>

@@ -52,6 +52,22 @@ internal sealed class GroundRollingOperationJournal(string directory, string sco
         }
     }
 
+    /// <summary>読取障害時にB・Dそれぞれの確定名の有無を調べる。不明な場合は例外を伝える。</summary>
+    internal (bool HasIntent, bool HasResult, bool IntentIsFile) ReadRecordPresence(GroundRollingOperationId id)
+    {
+        var intent = ReadAttributes(RecordPath(id, "intent"));
+        var result = ReadAttributes(RecordPath(id, "result"));
+        return (intent.HasValue, result.HasValue, intent.HasValue
+            && (intent.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory);
+    }
+
+    /// <summary>名前の存在と内容の確定を区別し、アクセス不能を欠落とみなさない。</summary>
+    private static FileAttributes? ReadAttributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (FileNotFoundException) when (new FileInfo(path).LinkTarget is null) { return null; }
+    }
+
     /// <summary>適用に先立ち、元の意図を上書きせずに作成する。</summary>
     internal void WriteIntent(GroundRollingOperationIntent intent) =>
         WriteNew(RecordPath(intent.Request.Id, "intent"), intent);

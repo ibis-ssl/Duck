@@ -202,6 +202,8 @@ public sealed partial class SelectedErForceWorldTests
         Assert.Null(error.Result);
         Assert.Equal((.26f, 1L), (live.Loop.GetGroundRollingMutationState().Value, live.Loop.GetGroundRollingMutationState().Generation));
         Assert.Equal(GroundRollingOperationStatus.Busy, (await service.SubmitAsync(files.Request(.30f, 1))).Status);
+        Assert.NotNull(service.ReadHistory().StorageError);
+        Assert.Null(service.ReadHistory().Entries);
         var repeatedError = await service.SubmitAsync(request);
         Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, repeatedError.Status);
         Assert.NotNull(repeatedError.StorageError);
@@ -444,6 +446,7 @@ public sealed partial class SelectedErForceWorldTests
         var service = files.Open(restarted.Loop, clock, newRun: true);
         Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(request)).Status);
         File.Move(path, path + ".quarantine");
+        Assert.NotNull(service.ReadHistory().StorageError);
         Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(request)).Status);
         File.WriteAllBytes(path, originalBytes);
         Assert.Equal(original, await service.SubmitAsync(request));

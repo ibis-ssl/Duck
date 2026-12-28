@@ -222,6 +222,97 @@ public sealed partial class SelectedErForceWorldTests
         Assert.Equal(receipt, (await reconstructed.SubmitAsync(request)).Result);
     }
 
+    /// <summary>未受付Bの保存名を塞ぐ障害を一覧で見つけても、障害除去後は同じ要求を一度だけ受け付ける。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DurableGroundRollingHistoryUnacceptedIntentCanRetryAfterObstruction(bool replaceWithFile)
+    {
+        using var files = new RollingOperationFiles();
+        using var lifetime = new CancellationTokenSource();
+        var live = CreateRollingDecelerationFixture(new Clock(), .33);
+        live.Loop.SetVisionReceiverLifetime(lifetime.Token);
+        var request = files.Request(.26f);
+        var path = files.Intent(request);
+        var service = files.Open(live.Loop, new ReceiptClock(() => Directory.CreateDirectory(path)));
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(request)).Status);
+        Assert.NotNull(service.ReadHistory().StorageError);
+        Assert.Equal((.33f, 0L), (live.Loop.GetGroundRollingMutationState().Value, live.Loop.GetGroundRollingMutationState().Generation));
+        Directory.Delete(path);
+        if (replaceWithFile)
+        {
+            var conflicting = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version,
+                request with { Value = .20f }, .33f, DateTimeOffset.UnixEpoch, 1);
+            File.WriteAllText(path, JsonSerializer.Serialize(conflicting));
+            Assert.NotNull(service.ReadHistory().StorageError);
+            File.Delete(path);
+            Assert.NotNull(service.ReadHistory().StorageError);
+            Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(request)).Status);
+            Assert.Equal((.33f, 0L), (live.Loop.GetGroundRollingMutationState().Value, live.Loop.GetGroundRollingMutationState().Generation));
+            Assert.False(File.Exists(files.Result(request)));
+            return;
+        }
+        Assert.Empty(ReadGroundRollingHistory(service));
+        var applied = Assert.IsType<GroundRollingOperationResult>((await service.SubmitAsync(request)).Result);
+        Assert.Equal(applied, (await service.SubmitAsync(request)).Result);
+        Assert.Equal(applied, Assert.Single(ReadGroundRollingHistory(service)).ConfirmedChange);
+        Assert.Equal((.26f, 1L), (live.Loop.GetGroundRollingMutationState().Value, live.Loop.GetGroundRollingMutationState().Generation));
+    }
+
+    /// <summary>Dがないと確認できる旧Bの障害は、そのBの復旧だけで未確認の一覧と結果照合を回復する。</summary>
+    [Theory]
+    [InlineData("cold")]
+    [InlineData("observed")]
+    [InlineData("direct")]
+    public async Task DurableGroundRollingHistoryRecoveredOldIntentStaysUnconfirmed(string scenario)
+    {
+        using var files = new RollingOperationFiles();
+        using var lifetime = new CancellationTokenSource();
+        var clock = new Clock();
+        var live = CreateRollingDecelerationFixture(clock, .33);
+        live.Loop.SetVisionReceiverLifetime(lifetime.Token);
+        live.Buffer.StorePacket(Packet(1, 100), clock.Utc);
+        var prior = files.Open(live.Loop, clock);
+        var request = files.Request(.26f);
+        var task = prior.SubmitAsync(request);
+        Directory.CreateDirectory(files.Result(request));
+        live.Loop.PublishPeriodic();
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await task.WaitAsync(TimeSpan.FromSeconds(5))).Status);
+        lifetime.Cancel();
+        Directory.Delete(files.Result(request));
+        var path = files.Intent(request);
+        var bytes = File.ReadAllBytes(path);
+        var original = Assert.IsType<GroundRollingOperationIntent>(JsonSerializer.Deserialize<GroundRollingOperationIntent>(bytes));
+
+        using var currentLifetime = new CancellationTokenSource();
+        var restarted = CreateRollingDecelerationFixture(clock, .33);
+        restarted.Loop.SetVisionReceiverLifetime(currentLifetime.Token);
+        var (service, next) = files.OpenNewRun(restarted.Loop, clock, .30f);
+        if (scenario == "observed")
+            Assert.Null(Assert.Single(ReadGroundRollingHistory(service)).ConfirmedChange);
+        File.WriteAllText(path, "{");
+        if (scenario == "direct")
+            Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(request)).Status);
+        Assert.NotNull(service.ReadHistory().StorageError);
+        File.Delete(path);
+        Assert.NotNull(service.ReadHistory().StorageError);
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(next)).Status);
+        Assert.Equal((.33f, 0L), (restarted.Loop.GetGroundRollingMutationState().Value, restarted.Loop.GetGroundRollingMutationState().Generation));
+        if (scenario == "observed")
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(original with { RecordedAtUtc = original.RecordedAtUtc.AddSeconds(1) }));
+            Assert.NotNull(service.ReadHistory().StorageError);
+        }
+        File.WriteAllBytes(path, bytes);
+        Assert.Equal(new GroundRollingHistoryEntry(original, null, false), Assert.Single(ReadGroundRollingHistory(service)));
+        Assert.Equal(GroundRollingOperationStatus.Unconfirmed, (await service.SubmitAsync(request)).Status);
+        Assert.False(File.Exists(files.Result(request)));
+        var applied = Assert.IsType<GroundRollingOperationResult>((await service.SubmitAsync(next)).Result);
+        Assert.Equal(2L, applied.Intent.SaveOrder);
+        Assert.Equal((.30f, 1L), (restarted.Loop.GetGroundRollingMutationState().Value, restarted.Loop.GetGroundRollingMutationState().Generation));
+        Assert.False(File.Exists(files.Result(request)));
+    }
+
     /// <summary>正常な一覧読出しを要求し、異常結果を空一覧として扱わない。</summary>
     private static IReadOnlyList<GroundRollingHistoryEntry> ReadGroundRollingHistory(GroundRollingOperationService service)
     {
