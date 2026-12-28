@@ -36,11 +36,12 @@ public sealed partial class RuntimeHostOperationLoop
         lock (gate)
         {
             if (recordingConfigured || !resolvedOptions.Enabled || !trackerCoordinator.UsesSelectedWorld
-                || visionReceiverLifetime is not { IsCancellationRequested: false } || pendingRollingDeceleration is not null)
+                || visionReceiverLifetime is not CancellationToken lifetime || lifetime.IsCancellationRequested || pendingRollingDeceleration is not null)
                 return Task.FromResult<GroundRollingDecelerationApplication?>(null);
 
-            var initial = packetBuffer.TryBeforeQueuedDetection(() => trackerCoordinator.TrySetSelectedInitialRollingDeceleration(value));
+            var initial = packetBuffer.TryBeforeQueuedDetection(() => trackerCoordinator.TrySetSelectedInitialRollingDeceleration(value, lifetime));
             if (initial is not null) return Task.FromResult(initial);
+            if (lifetime.IsCancellationRequested) return Task.FromResult<GroundRollingDecelerationApplication?>(null);
 
             var completion = new TaskCompletionSource<GroundRollingDecelerationApplication?>(TaskCreationOptions.RunContinuationsAsynchronously);
             pendingRollingDeceleration = (value, completion);

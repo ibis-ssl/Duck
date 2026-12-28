@@ -78,19 +78,19 @@ public sealed partial class TrackerCoordinator
     }
 
     /// <summary>受理した観測原点がない場合に、周期や公開を進めず地上減速度を設定する。</summary>
-    internal GroundRollingDecelerationApplication? TrySetSelectedInitialRollingDeceleration(float value)
+    internal GroundRollingDecelerationApplication? TrySetSelectedInitialRollingDeceleration(float value, CancellationToken receiverStopping)
     {
         lock (gate)
-            return UsesSelectedWorld ? ((TrackerEngine)engine).TrySetSelectedRollingDeceleration(value) : null;
+            return UsesSelectedWorld ? ((TrackerEngine)engine).TrySetSelectedRollingDeceleration(value, receiverStopping) : null;
     }
 
     /// <summary>地上減速度の変更要求なしで、従来の選択周期を確定する。</summary>
     internal PublishedTrackerOutput? PrepareSelectedPeriodic(long queryTimestamp, long receiveGeneration) =>
-        PrepareSelectedPeriodic(queryTimestamp, receiveGeneration, null, out _);
+        PrepareSelectedPeriodic(queryTimestamp, receiveGeneration, null, default, out _);
 
     /// <summary>既存周期で公開候補を凍結した後に地上減速度を設定する。送信や公開の成否は適用と独立する。</summary>
     internal PublishedTrackerOutput? PrepareSelectedPeriodic(long queryTimestamp, long receiveGeneration,
-        float? rollingDeceleration, out GroundRollingDecelerationApplication? application)
+        float? rollingDeceleration, CancellationToken receiverStopping, out GroundRollingDecelerationApplication? application)
     {
         application = null;
         lock (gate)
@@ -105,7 +105,7 @@ public sealed partial class TrackerCoordinator
             var output = tracker.PrepareSelectedWorld(elapsed, ++selectedPeriod,
                 receiveGeneration, checked(periodicFrameNumber + 1), currentSettings, currentPublisherOptions);
             if (rollingDeceleration is float value && output.Outcome != SelectedPublicationOutcome.Fault)
-                application = tracker.TrySetSelectedRollingDeceleration(value, output.InternalQueryNs);
+                application = tracker.TrySetSelectedRollingDeceleration(value, receiverStopping, output.InternalQueryNs);
             preparedDetectionReceivedAt = lastRegisteredDetection is { } detection && detection.Generation == output.WorldGeneration
                 ? detection.ReceivedAt : null;
             preparedSelectedOutput = output;

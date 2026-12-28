@@ -144,12 +144,12 @@ public sealed partial class RuntimeHostOperationLoop
         var batch = packetBuffer.TakeSelectedBatch();
         RegisterSelectedBatch(batch);
         var pending = pendingRollingDeceleration;
-        var requested = pending is { } request && visionReceiverLifetime is { IsCancellationRequested: false }
-            ? request.Value : (float?)null;
+        var lifetime = visionReceiverLifetime;
+        var requested = lifetime.HasValue ? pending?.Value : null;
         var prepared = trackerCoordinator.PrepareSelectedPeriodic(batch.QueryTimestamp, batch.Generation,
-            requested, out var application);
+            requested, lifetime.GetValueOrDefault(), out var application);
         if (prepared is null) return;
-        if (pending is { } completed)
+        if (pending is { } completed && pendingRollingDeceleration == pending)
         {
             pendingRollingDeceleration = null;
             completed.Completion.SetResult(application);

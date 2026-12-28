@@ -14,13 +14,16 @@ internal sealed class BallMotionModel(float rollingDeceleration)
     private readonly List<(long CutoffNs, float Value)> changes = [];
 
     /// <summary>観測原点のない期間は初期値を、既存周期では過去の観測に旧値を残す境界値を設定する。</summary>
-    internal GroundRollingDecelerationApplication SetRollingDeceleration(float value, long? cutoffNs)
+    internal GroundRollingDecelerationApplication? SetRollingDeceleration(float value, long? cutoffNs, CancellationToken receiverStopping)
     {
         var previous = changes.Count == 0 ? initialRollingDeceleration : changes[^1].Value;
-        if (value == previous) return new(previous, previous, cutoffNs);
+        if (value != previous && cutoffNs.HasValue) changes.EnsureCapacity(checked(changes.Count + 1));
+        // 調停ロック内で取消を読むこの点が実効適用の確定点。以降、待機・割当・通知を挟まず結果まで確定する。
+        if (receiverStopping.IsCancellationRequested) return null;
+        if (value == previous) return new GroundRollingDecelerationApplication(previous, previous, cutoffNs);
         if (cutoffNs is long cutoff) changes.Add((cutoff, value));
         else initialRollingDeceleration = value;
-        return new(previous, value, cutoffNs);
+        return new GroundRollingDecelerationApplication(previous, value, cutoffNs);
     }
 
     /// <summary>元の時計と候補を破棄する既存の初期化後も、最後の実効値を新しい初期値とする。</summary>

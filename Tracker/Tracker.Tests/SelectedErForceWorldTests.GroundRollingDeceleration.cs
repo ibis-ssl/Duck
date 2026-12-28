@@ -238,6 +238,141 @@ public sealed partial class SelectedErForceWorldTests
         finally { directory.Delete(recursive: true); }
     }
 
+    /// <summary>初期値の変更が入力・調停ロックを待つ間に停止した場合と、変更を確定してから停止した場合を区別する。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GroundRollingDecelerationInitialStopOrder(bool stopFirst)
+    {
+        var live = CreateRollingDecelerationFixture(new Clock(), .33);
+        using var lifetime = new CancellationTokenSource();
+        live.Loop.SetVisionReceiverLifetime(lifetime.Token);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var inputGate = typeof(RuntimeVisionPacketBuffer).GetField("gate", flags)!.GetValue(live.Buffer)!;
+        var coreGate = typeof(TrackerCoordinator).GetField("gate", flags)!.GetValue(live.Coordinator)!;
+        Task<GroundRollingDecelerationApplication?> change;
+        if (stopFirst)
+        {
+            lock (coreGate)
+            {
+                change = Task.Run(() => live.Loop.RequestGroundRollingDecelerationAsync(.26f));
+                // 入力ロックを取得した要求が調停ロックを待つ間に取消を確定する。
+                Assert.True(SpinWait.SpinUntil(() =>
+                {
+                    if (!Monitor.TryEnter(inputGate)) return true;
+                    Monitor.Exit(inputGate);
+                    return false;
+                }, TimeSpan.FromSeconds(2)));
+                lifetime.Cancel();
+            }
+        }
+        else
+        {
+            change = live.Loop.RequestGroundRollingDecelerationAsync(.26f);
+            Assert.True(change.IsCompletedSuccessfully);
+            lifetime.Cancel();
+        }
+
+        var result = await change.WaitAsync(TimeSpan.FromSeconds(2));
+        if (stopFirst) Assert.Null(result);
+        else Assert.Equal(new GroundRollingDecelerationApplication(.33f, .26f, null), result);
+        Assert.Null(live.Store.GetSnapshot().LatestSelectedOutput);
+        Assert.Equal(0, live.Sink.Attempts);
+        Assert.False(live.Loop.VisionReceiverReady);
+        // 原点も周期も作らず、モデルに残った実効値を同値設定で確認する。
+        var expected = stopFirst ? .33f : .26f;
+        Assert.Equal(new GroundRollingDecelerationApplication(expected, expected, null),
+            live.Coordinator.TrySetSelectedInitialRollingDeceleration(expected, CancellationToken.None));
+    }
+
+    /// <summary>実受信サービスの停止が周期凍結前なら旧値を保持し、適用が先なら送信中の停止でも成功と新値を保持する。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GroundRollingDecelerationPeriodicRealReceiverStopOrder(bool stopFirst)
+    {
+        int port;
+        using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            port = ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+        using var sender = new UdpClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var clock = new Clock();
+        var fixedModel = CreateRollingDecelerationFixture(clock, .33);
+        Action? onPublish = null;
+        var live = CreateRollingDecelerationFixture(clock, .33, () => onPublish?.Invoke());
+        var diagnostics = new RuntimeVisionReceiverDiagnostics();
+        using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance, clock);
+        using var receiver = new RuntimeVisionReceiverService(Options.Create(new RuntimeVisionReceiverOptions
+        {
+            ListenAddress = "127.0.0.1", MulticastAddress = "127.0.0.1", Port = port
+        }), live.Buffer, diagnostics, recording, NullLogger<RuntimeVisionReceiverService>.Instance,
+            new McapHostExecutionFailure(), live.Loop);
+        await receiver.StartAsync(deadline.Token);
+        try
+        {
+            while (!live.Loop.VisionReceiverReady) await Task.Delay(5, deadline.Token);
+            for (uint i = 0; i < 6; i++)
+            {
+                var packet = Packet(i + 1, 100 + i * .01);
+                packet.Detection.Balls[0].Y = -20 * i;
+                if (i == 0) packet.Geometry = Geometry().Geometry;
+                fixedModel.Buffer.StorePacket(packet, clock.Utc);
+                var received = diagnostics.DecodedWrapperPacketsReceivedTotal;
+                await sender.SendAsync(packet.ToByteArray(), new IPEndPoint(IPAddress.Loopback, port), deadline.Token);
+                while (received == diagnostics.DecodedWrapperPacketsReceivedTotal)
+                    await Task.Delay(5, deadline.Token);
+                clock.Advance(10_000_000);
+                fixedModel.Loop.PublishPeriodic();
+                live.Loop.PublishPeriodic();
+            }
+
+            var change = live.Loop.RequestGroundRollingDecelerationAsync(.26f);
+            Assert.False(change.IsCompleted);
+            Task? stop = null;
+            bool? completedAtStop = null;
+            bool? readyAtStop = null;
+            // 空の受信束を取り出した後の時計変換、または適用済みの送信呼出しで停止を要求する。
+            void Stop()
+            {
+                completedAtStop = change.IsCompletedSuccessfully;
+                stop = receiver.StopAsync(deadline.Token);
+                readyAtStop = live.Loop.VisionReceiverReady;
+            }
+
+            clock.Advance(10_000_000);
+            fixedModel.Loop.PublishPeriodic();
+            if (stopFirst) clock.OnNextFrequency = Stop;
+            else onPublish = Stop;
+            live.Loop.PublishPeriodic();
+            onPublish = null;
+            Assert.NotNull(stop);
+            Assert.Equal(!stopFirst, completedAtStop);
+            Assert.False(readyAtStop);
+            await stop.WaitAsync(deadline.Token);
+            var result = await change.WaitAsync(deadline.Token);
+            var boundary = live.Store.GetSnapshot().LatestSelectedOutput!;
+            Assert.Equal(fixedModel.Store.GetSnapshot().LatestSelectedOutput!.Payload, boundary.Payload);
+            Assert.Equal(7u, boundary.FrameNumber);
+            Assert.Equal(7, boundary.PeriodSequence);
+            Assert.Equal(SelectedPublicationOutcome.Sent, boundary.Outcome);
+            if (stopFirst) Assert.Null(result);
+            else Assert.Equal(new GroundRollingDecelerationApplication(.33f, .26f, boundary.InternalQueryNs), result);
+
+            // 既存の次周期で実効物理モデルを照合する。停止そのものでは周期を追加しない。
+            clock.Advance(10_000_000);
+            fixedModel.Loop.PublishPeriodic();
+            live.Loop.PublishPeriodic();
+            var actual = live.Store.GetSnapshot().LatestSelectedOutput!;
+            var reference = fixedModel.Store.GetSnapshot().LatestSelectedOutput!;
+            Assert.Equal(8u, actual.FrameNumber);
+            Assert.Equal(8, actual.PeriodSequence);
+            Assert.Single(actual.ReadPacket()!.TrackedFrame.Balls);
+            if (stopFirst) Assert.Equal(reference.Payload, actual.Payload);
+            else Assert.NotEqual(reference.ReadPacket()!.TrackedFrame.Balls, actual.ReadPacket()!.TrackedFrame.Balls);
+        }
+        finally { await receiver.StopAsync(CancellationToken.None); }
+    }
+
     /// <summary>既存の単調時計・送信観測器で実際の選択調停経路を組み立てる。</summary>
     private static (RuntimeHostOperationLoop Loop, RuntimeVisionPacketBuffer Buffer, TrackerCoordinator Coordinator,
         TrackedSnapshotStore Store, Sink Sink) CreateRollingDecelerationFixture(Clock clock, double value, Action? beforeSend = null)

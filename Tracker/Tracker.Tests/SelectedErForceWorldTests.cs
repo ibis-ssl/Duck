@@ -594,7 +594,15 @@ public sealed partial class SelectedErForceWorldTests
         /// <summary>試験の原UTC。</summary>
         internal DateTimeOffset Utc { get; set; } = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
         /// <summary>単調時計の論理周波数（Hz）。</summary>
-        public override long TimestampFrequency => 1_000_000_000;
+        public override long TimestampFrequency
+        {
+            get
+            {
+                Interlocked.Exchange(ref OnNextFrequency, null)?.Invoke();
+                return 1_000_000_000;
+            }
+        }
+        internal Action? OnNextFrequency;
         /// <summary>論理単調時刻。</summary>
         public override long GetTimestamp() => ns;
         /// <summary>原UTC。</summary>
