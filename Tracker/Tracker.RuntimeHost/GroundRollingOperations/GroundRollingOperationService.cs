@@ -110,6 +110,8 @@ internal sealed class GroundRollingOperationService
                 observed.Add(request.Id, (proposed, null));
                 unacceptedWrites.Remove(request.Id);
                 operation = new(proposed);
+                if (request.Kind == GroundRollingOperationKind.RestorePrevious)
+                    operation.Restoration = new(() => RevalidateRestoration(operation, state));
                 active = operation;
             }
             catch (Exception ex) when (IsStorageFailure(ex))
@@ -145,10 +147,42 @@ internal sealed class GroundRollingOperationService
     private bool IsCurrentRun(GroundRollingOperationIntent intent) =>
         intent.Request.Id.Intake == intake && intent.Request.Instance == instance;
 
+    /// <summary>Bを読み戻した後、初期値適用前と待機周期の別タスクで元の確定根拠と末尾を再照合する。</summary>
+    private void RevalidateRestoration(ActiveOperation operation, GroundRollingMutationState state)
+    {
+        lock (controlGate)
+        {
+            var restoration = operation.Restoration!;
+            if (restoration.Revoked.IsCancellationRequested) return;
+            if (!ReferenceEquals(active, operation))
+            {
+                restoration.Revoke();
+                return;
+            }
+            try
+            {
+                var records = ReadScope();
+                if (records.Count != operation.Intent.SaveOrder || records[^1] != (operation.Intent, null))
+                {
+                    restoration.Revoke();
+                    return;
+                }
+                records.RemoveAt(records.Count - 1);
+                if (ResolvePreviousValue(operation.Intent.Request.RestoreSource!.Value, records, state) != operation.Intent.TargetValue)
+                    restoration.Revoke();
+            }
+            catch (Exception ex) when (IsStorageFailure(ex))
+            {
+                restoration.Revoke();
+            }
+        }
+    }
+
     /// <summary>既存の追跡処理から実結果を得て、結果だけを追跡の同期境界外で確定する。</summary>
     private async Task<GroundRollingOperationReceipt> ApplyAsync(ActiveOperation operation, GroundRollingMutationState state)
     {
-        var actual = await loop.RequestGroundRollingDecelerationAsync(operation.Intent.TargetValue, this, state).ConfigureAwait(false);
+        if (operation.Restoration is not null) RevalidateRestoration(operation, state);
+        var actual = await loop.RequestGroundRollingDecelerationAsync(operation.Intent.TargetValue, this, state, operation.Restoration).ConfigureAwait(false);
         lock (controlGate)
         {
             var outcome = actual.Application.HasValue ? GroundRollingOutcome.Applied
@@ -191,6 +225,17 @@ internal sealed class GroundRollingOperationService
     /// <summary>受付境界内で既知IDと全確定名を照合し、欠落・重複のないBだけを保存順で返す。</summary>
     private List<(GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> ReadScope()
     {
+        try { return ReadScopeCore(); }
+        catch (Exception ex) when (IsStorageFailure(ex))
+        {
+            active?.Restoration?.Revoke();
+            throw;
+        }
+    }
+
+    /// <summary>確定名の列挙、記録順、復元元の照合を実行する。</summary>
+    private List<(GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> ReadScopeCore()
+    {
         // 一覧の照合が失敗しても、確認済みの確定名が消えただけでは空とみなさない。
         foreach (var (id, isIntent) in journal.EnumerateRecordNames())
         {
@@ -209,6 +254,7 @@ internal sealed class GroundRollingOperationService
             }
             catch (Exception ex) when (IsStorageFailure(ex))
             {
+                active?.Restoration?.Revoke();
                 RememberFailure(id);
                 throw;
             }
@@ -282,6 +328,7 @@ internal sealed class GroundRollingOperationService
     /// <summary>照合不能なIDを保持し、成否を確定せず保存障害を返す。</summary>
     private GroundRollingOperationReceipt Unavailable(GroundRollingOperationId id, Exception error)
     {
+        active?.Restoration?.Revoke();
         RememberFailure(id);
         return new(GroundRollingOperationStatus.StorageUnavailable, StorageError: error);
     }
@@ -323,5 +370,7 @@ internal sealed class GroundRollingOperationService
         internal GroundRollingOperationIntent Intent { get; } = intent;
         /// <summary>適用処理で得たDの原本。未適用の判断が確定する前は null。</summary>
         internal GroundRollingOperationResult? Result { get; set; }
+        /// <summary>確定変更からの復元だけが持つ再照合と取消の状態。</summary>
+        internal GroundRollingRestorationApproval? Restoration { get; set; }
     }
 }

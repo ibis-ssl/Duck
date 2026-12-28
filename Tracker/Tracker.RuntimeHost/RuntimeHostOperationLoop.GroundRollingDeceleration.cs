@@ -8,7 +8,7 @@ public sealed partial class RuntimeHostOperationLoop
     private readonly bool recordingConfigured;
     private CancellationToken? visionReceiverLifetime;
     private Guid rollingDecelerationContinuity;
-    private (float Value, Action<GroundRollingMutationResult> Complete)? pendingRollingDeceleration;
+    private (float Value, Action<GroundRollingMutationResult> Complete, GroundRollingRestorationApproval? Restoration)? pendingRollingDeceleration;
     private GroundRollingOperationService? rollingOperationOwner;
     private float effectiveRollingDeceleration;
     private long rollingDecelerationGeneration;
@@ -61,12 +61,12 @@ public sealed partial class RuntimeHostOperationLoop
 
     /// <summary>永続受付のない実行で地上減速度を設定する。未適用・受付不可は null を返す。</summary>
     internal Task<GroundRollingDecelerationApplication?> RequestGroundRollingDecelerationAsync(float value) =>
-        RequestGroundRollingDecelerationAsync(value, null, null, static result => result.Application);
+        RequestGroundRollingDecelerationAsync(value, null, null, static result => result.Application, null);
 
     /// <summary>保存済みの要求を実効状態と受信区間に対して再検査してから、既存の内部適用に渡す。</summary>
     internal Task<GroundRollingMutationResult> RequestGroundRollingDecelerationAsync(
-        float value, GroundRollingOperationService owner, GroundRollingMutationState expected) =>
-        RequestGroundRollingDecelerationAsync(value, owner, expected, static result => result);
+        float value, GroundRollingOperationService owner, GroundRollingMutationState expected, GroundRollingRestorationApproval? restoration) =>
+        RequestGroundRollingDecelerationAsync(value, owner, expected, static result => result, restoration);
 
     /// <summary>録画・追跡・受信区間・待ち要求を同じ同期境界で検査する。</summary>
     private CancellationToken? ReadyRollingDecelerationLifetime() =>
@@ -79,7 +79,7 @@ public sealed partial class RuntimeHostOperationLoop
     /// <summary>所有権と受付時の状態を再検査し、初期値か次の既存周期で一度だけ反映する。</summary>
     private Task<T> RequestGroundRollingDecelerationAsync<T>(
         float value, GroundRollingOperationService? owner, GroundRollingMutationState? expected,
-        Func<GroundRollingMutationResult, T> select)
+        Func<GroundRollingMutationResult, T> select, GroundRollingRestorationApproval? restoration)
     {
         if (!float.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value));
         lock (gate)
@@ -92,12 +92,15 @@ public sealed partial class RuntimeHostOperationLoop
                 || expected is { } state && (state.Generation != rollingDecelerationGeneration || state.Value != effectiveRollingDeceleration))
                 return Task.FromResult(select(CompleteRollingDeceleration(null, stopped)));
 
-            var initial = packetBuffer.TryBeforeQueuedDetection(() => trackerCoordinator.TrySetSelectedInitialRollingDeceleration(value, lifetime));
+            var revoked = restoration?.Revoked ?? default;
+            if (revoked.IsCancellationRequested) return Task.FromResult(select(CompleteRollingDeceleration(null, stopped: false)));
+            var initial = packetBuffer.TryBeforeQueuedDetection(() => trackerCoordinator.TrySetSelectedInitialRollingDeceleration(value, lifetime, revoked));
             if (initial is not null) return Task.FromResult(select(CompleteRollingDeceleration(initial, stopped: false)));
             if (lifetime.IsCancellationRequested) return Task.FromResult(select(CompleteRollingDeceleration(null, stopped: true)));
+            if (revoked.IsCancellationRequested) return Task.FromResult(select(CompleteRollingDeceleration(null, stopped: false)));
 
             var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-            pendingRollingDeceleration = (value, result => completion.SetResult(select(result)));
+            pendingRollingDeceleration = (value, result => completion.SetResult(select(result)), restoration);
             return completion.Task;
         }
     }

@@ -145,11 +145,13 @@ public sealed partial class RuntimeHostOperationLoop
         RegisterSelectedBatch(batch);
         var pending = pendingRollingDeceleration;
         var lifetime = visionReceiverLifetime;
-        var requested = lifetime.HasValue ? pending?.Value : null;
+        var ready = pending.HasValue && (lifetime is not { IsCancellationRequested: false }
+            || pending.Value.Restoration?.IsReadyForPeriodic() != false);
+        var requested = ready && lifetime.HasValue ? pending?.Value : null;
         var prepared = trackerCoordinator.PrepareSelectedPeriodic(batch.QueryTimestamp, batch.Generation,
-            requested, lifetime.GetValueOrDefault(), out var application);
+            requested, lifetime.GetValueOrDefault(), out var application, pending?.Restoration?.Revoked ?? default);
         if (prepared is null) return;
-        if (pending is { } completed && pendingRollingDeceleration == pending)
+        if (ready && pending is { } completed && pendingRollingDeceleration == pending)
         {
             pendingRollingDeceleration = null;
             completed.Complete(CompleteRollingDeceleration(application, lifetime is not { IsCancellationRequested: false }));

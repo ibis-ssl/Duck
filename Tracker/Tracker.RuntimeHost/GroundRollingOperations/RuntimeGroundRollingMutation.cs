@@ -17,3 +17,30 @@ internal readonly record struct GroundRollingMutationState(
 /// <param name="Stopped">受信停止または受信区間の変更により適用しなかったか。</param>
 internal readonly record struct GroundRollingMutationResult(
     GroundRollingDecelerationApplication? Application, float Value, long Generation, bool Stopped);
+
+/// <summary>復元の根拠照合を周期処理の外で行い、未確認または取消済みの値を公開させない。</summary>
+internal sealed class GroundRollingRestorationApproval(Action revalidate)
+{
+    private readonly CancellationTokenSource revoked = new();
+    private Task? periodicCheck;
+
+    /// <summary>この復元について一度でも照合不能になれば適用の確定点まで取消を伝える。</summary>
+    internal CancellationToken Revoked => revoked.Token;
+
+    /// <summary>保存障害を検出した復元を再有効化しない。</summary>
+    internal void Revoke() => revoked.Cancel();
+
+    /// <summary>最初の待機周期で非同期照合を開始し、照合完了または取消時に適用の成否を判定可能にする。</summary>
+    internal bool IsReadyForPeriodic()
+    {
+        if (Revoked.IsCancellationRequested) return true;
+        periodicCheck ??= Task.Run(revalidate);
+        if (!periodicCheck.IsCompleted) return false;
+        if (!periodicCheck.IsCompletedSuccessfully)
+        {
+            _ = periodicCheck.Exception;
+            Revoke();
+        }
+        return true;
+    }
+}

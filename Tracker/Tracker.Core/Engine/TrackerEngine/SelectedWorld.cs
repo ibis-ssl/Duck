@@ -96,8 +96,9 @@ public sealed partial class TrackerEngine
     }
 
     /// <summary>障害がない選択世界だけで、原点なしまたは今回確定した内部周期時刻に地上減速度を設定する。</summary>
-    internal GroundRollingDecelerationApplication? TrySetSelectedRollingDeceleration(float value, CancellationToken receiverStopping, long? cutoffNs = null) =>
-        selectedFault is null ? worldComparison!.TrySetRollingDeceleration(value, cutoffNs, receiverStopping) : null;
+    internal GroundRollingDecelerationApplication? TrySetSelectedRollingDeceleration(float value, CancellationToken receiverStopping,
+        long? cutoffNs = null, CancellationToken restorationRevoked = default) =>
+        selectedFault is null ? worldComparison!.TrySetRollingDeceleration(value, cutoffNs, receiverStopping, restorationRevoked) : null;
 
     /// <summary>内部・公開時計で選択周期を確定し、公式パケットを凍結する。</summary>
     internal PublishedTrackerOutput PrepareSelectedWorld(long elapsed, long sequence, long receiveGeneration,

@@ -14,12 +14,14 @@ internal sealed class BallMotionModel(float rollingDeceleration)
     private readonly List<(long CutoffNs, float Value)> changes = [];
 
     /// <summary>観測原点のない期間は初期値を、既存周期では過去の観測に旧値を残す境界値を設定する。</summary>
-    internal GroundRollingDecelerationApplication? SetRollingDeceleration(float value, long? cutoffNs, CancellationToken receiverStopping)
+    internal GroundRollingDecelerationApplication? SetRollingDeceleration(float value, long? cutoffNs,
+        CancellationToken receiverStopping, CancellationToken restorationRevoked = default)
     {
         var previous = changes.Count == 0 ? initialRollingDeceleration : changes[^1].Value;
         if (value != previous && cutoffNs.HasValue) changes.EnsureCapacity(checked(changes.Count + 1));
-        // 調停ロック内で取消を読むこの点が実効適用の確定点。以降、待機・割当・通知を挟まず結果まで確定する。
-        if (receiverStopping.IsCancellationRequested) return null;
+        // 調停ロック内で受信停止と復元の取消を読む確定点。受信停止は従来どおり元のトークンを直接読む。
+        // 以降、待機・割当・通知を挟まず結果まで確定する。
+        if (receiverStopping.IsCancellationRequested || restorationRevoked.IsCancellationRequested) return null;
         if (value == previous) return new GroundRollingDecelerationApplication(previous, previous, cutoffNs);
         if (cutoffNs is long cutoff) changes.Add((cutoff, value));
         else initialRollingDeceleration = value;

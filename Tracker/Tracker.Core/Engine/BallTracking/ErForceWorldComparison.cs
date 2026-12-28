@@ -158,11 +158,12 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
     }
 
     /// <summary>原点のない初期値か、確定済みの内部周期時刻でのみ地上減速度を設定する。</summary>
-    internal GroundRollingDecelerationApplication? TrySetRollingDeceleration(float value, long? cutoffNs, CancellationToken receiverStopping)
+    internal GroundRollingDecelerationApplication? TrySetRollingDeceleration(float value, long? cutoffNs,
+        CancellationToken receiverStopping, CancellationToken restorationRevoked = default)
     {
         if (Failure is not null) return null;
-        if (clockOriginNs is null) return balls.SetRollingDeceleration(value, receiverStopping: receiverStopping);
-        return cutoffNs is long cutoff && Latest?.QueryNs == cutoff ? balls.SetRollingDeceleration(value, cutoff, receiverStopping) : null;
+        if (clockOriginNs is null) return balls.SetRollingDeceleration(value, receiverStopping: receiverStopping, restorationRevoked: restorationRevoked);
+        return cutoffNs is long cutoff && Latest?.QueryNs == cutoff ? balls.SetRollingDeceleration(value, cutoff, receiverStopping, restorationRevoked) : null;
     }
 
     /// <summary>受信時に校正を反映する。球側の世界射影はこの最新校正を使う。</summary>
