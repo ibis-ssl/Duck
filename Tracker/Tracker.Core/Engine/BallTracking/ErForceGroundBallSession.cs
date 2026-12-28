@@ -50,6 +50,10 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     private int? desiredRobotCamera;
     private GroundBallWorldSnapshot? lastWorld;
 
+    /// <summary>候補を保持したまま地上減速度を設定する。境界時刻は球の内部時計を使う。</summary>
+    internal GroundRollingDecelerationApplication SetRollingDeceleration(float value, long? cutoffNs = null) =>
+        model.SetRollingDeceleration(value, cutoffNs);
+
     /// <summary>今周期に候補の時計境界で一部関連付けを比較対象外とした球パケット数。</summary>
     internal int SkippedBackwardsPackets { get; private set; }
     /// <summary>今周期に確定・生成時刻の逆行または同カメラへの逆行追記のため比較外とした候補数。</summary>
@@ -79,6 +83,7 @@ internal sealed class ErForceGroundBallSession(float rollingDeceleration, float 
     /// <summary>比較候補、校正、待ち行列、カメラ時計と確定結果を初期化する。</summary>
     internal void Reset()
     {
+        model.ResetCutoffs();
         cameras.Clear();
         received.Clear();
         lastCameraTimes.Clear();

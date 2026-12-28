@@ -60,7 +60,8 @@ public sealed partial class RuntimeHostOperationLoop
         TrackerRuntimeResolvedOptions resolvedOptions,
         RuntimeMatchRecordingSession? recordingSession,
         IOptionsMonitor<RuntimeTrackerOptions>? liveOptions = null,
-        TimeProvider? timeProvider = null, IOptionsMonitor<RuntimeHostOptions>? liveHostOptions = null)
+        TimeProvider? timeProvider = null, IOptionsMonitor<RuntimeHostOptions>? liveHostOptions = null,
+        bool recordingConfigured = false)
     {
         this.packetBuffer = packetBuffer;
         this.trackerCoordinator = trackerCoordinator;
@@ -70,6 +71,7 @@ public sealed partial class RuntimeHostOperationLoop
         this.liveOptions = liveOptions;
         this.timeProvider = timeProvider;
         this.liveHostOptions = liveHostOptions;
+        this.recordingConfigured = recordingConfigured;
     }
 
     /// <summary>

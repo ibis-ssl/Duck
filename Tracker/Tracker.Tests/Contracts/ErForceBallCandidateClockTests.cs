@@ -5,6 +5,84 @@ namespace Tracker.Tests.Contracts;
 /// <summary>球候補の待ち行列・確定時刻を区別した別カメラ継承の比較境界を確認する。</summary>
 public sealed class ErForceBallCandidateClockTests
 {
+    /// <summary>切替より古い別カメラの補正と継承は旧値を使い、主球の境界後予測だけが新値を使う。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GroundRollingDecelerationPreservesLateCameraCorrection(bool existingLocal)
+    {
+        var fixedModel = Session();
+        var live = Session();
+        foreach (var session in new[] { fixedModel, live })
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                Send(session, 1, 1000 + 10 * i, 20 * i);
+                Advance(session, 1005 + 10 * i);
+            }
+            if (existingLocal)
+            {
+                Send(session, 0, 1030, 60);
+                Advance(session, 1032);
+            }
+            Send(session, 1, 1040, 80);
+            Send(session, 0, 1035, 70);
+        }
+
+        var expected = Advance(fixedModel, 1045);
+        var actual = Advance(live, 1045);
+        live.SetRollingDeceleration(.26f, Ns(1045));
+        Assert.Equal(expected.Candidates.Select(x => (x.Id, x.LineageId, x.Estimate, x.LastAppliedNs)),
+            actual.Candidates.Select(x => (x.Id, x.LineageId, x.Estimate, x.LastAppliedNs)));
+        foreach (var session in new[] { fixedModel, live }) Send(session, 0, 1050, 100);
+        expected = Advance(fixedModel, 1055);
+        actual = Advance(live, 1055);
+        var fixedChild = expected.Candidates.Single(c => c.CameraId == 0);
+        var liveChild = actual.Candidates.Single(c => c.CameraId == 0);
+        Assert.Equal(Ns(1035), liveChild.LastAppliedNs);
+        Assert.Equal(fixedChild.LineageId, liveChild.LineageId);
+        Assert.Equal(1, liveChild.PendingCount);
+        Assert.Equal(0, live.SkippedBackwardsPackets);
+        Assert.Equal(fixedChild.Estimate, liveChild.Estimate);
+        Assert.Equal(expected.PrimaryId, actual.PrimaryId);
+        Assert.NotNull(expected.Primary);
+        Assert.NotNull(actual.Primary);
+        Assert.InRange((actual.Primary.Value.Velocity - expected.Primary.Value.Velocity).Length(), .000697f, .000703f);
+    }
+
+    /// <summary>既存の時計初期化が候補と一緒に古い境界を捨て、時計が戻っても実効値を維持する。</summary>
+    [Fact]
+    public void GroundRollingDecelerationSurvivesExistingClockReset()
+    {
+        var live = Session();
+        for (var i = 0; i < 5; i++)
+        {
+            Send(live, 0, 2000 + 10 * i, 20 * i);
+            Advance(live, 2005 + 10 * i);
+        }
+        live.SetRollingDeceleration(.26f, Ns(2045));
+        live.Reset();
+
+        var expected = new ErForceGroundBallSession(.26f);
+        var original = Session();
+        foreach (var session in new[] { live, expected, original })
+        {
+            session.UpdateGeometry(Geometry());
+            for (var i = 0; i < 5; i++)
+            {
+                Send(session, 0, 1000 + 10 * i, 20 * i);
+                Advance(session, 1005 + 10 * i);
+            }
+        }
+        var actual = Advance(live, 1055);
+        var reference = Advance(expected, 1055);
+        Assert.NotNull(actual.Primary);
+        Assert.Equal(reference.Primary, actual.Primary);
+        Assert.NotEqual(Advance(original, 1055).Primary, actual.Primary);
+        Assert.Equal(reference.Candidates.Select(c => (c.Id, c.LineageId, c.LastAppliedNs, c.Estimate)),
+            actual.Candidates.Select(c => (c.Id, c.LineageId, c.LastAppliedNs, c.Estimate)));
+    }
+
     /// <summary>別カメラだけに未来待機がある場合、固定元と同じ親子FIFO、寿命、信頼度を保持する。</summary>
     [Theory]
     [InlineData(false, 1000)]

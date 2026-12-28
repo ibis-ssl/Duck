@@ -454,9 +454,12 @@ public sealed partial class SelectedErForceWorldTests
         var buffer = new RuntimeVisionPacketBuffer(clock, true, 10);
         var diagnostics = new RuntimeVisionReceiverDiagnostics();
         using var recording = new RuntimeMatchRecordingSession(NullLogger<RuntimeMatchRecordingSession>.Instance, clock);
+        var options = SelectedOptions(false);
+        var coordinator = CreateCoordinator(options, clock, new TrackedSnapshotStore(), new Sink(false));
+        var loop = new RuntimeHostOperationLoop(buffer, coordinator, options);
         using var service = new RuntimeVisionReceiverService(Options.Create(new RuntimeVisionReceiverOptions {
             ListenAddress="127.0.0.1", MulticastAddress="127.0.0.1", Port=port }), buffer, diagnostics, recording,
-            NullLogger<RuntimeVisionReceiverService>.Instance, new McapHostExecutionFailure());
+            NullLogger<RuntimeVisionReceiverService>.Instance, new McapHostExecutionFailure(), loop);
         await service.StartAsync(CancellationToken.None);
         try
         {

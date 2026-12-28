@@ -138,12 +138,22 @@ public sealed partial class RuntimeHostOperationLoop
         return batch.Packets.Length > 0 || batch.Dropped.Length > 0 || batch.ResetReasons.Length > 0;
     }
 
-    /// <summary>定期通知一回に対し選択世界を進め、送信を受信世代と直列化する。</summary>
+    /// <summary>定期通知一回で選択世界を進め、実効値の設定と受信世代に従う送信を別々に確定する。</summary>
     private void PublishSelectedPeriodic()
     {
         var batch = packetBuffer.TakeSelectedBatch();
         RegisterSelectedBatch(batch);
-        if (trackerCoordinator.PrepareSelectedPeriodic(batch.QueryTimestamp, batch.Generation) is not { } prepared) return;
+        var pending = pendingRollingDeceleration;
+        var requested = pending is { } request && visionReceiverLifetime is { IsCancellationRequested: false }
+            ? request.Value : (float?)null;
+        var prepared = trackerCoordinator.PrepareSelectedPeriodic(batch.QueryTimestamp, batch.Generation,
+            requested, out var application);
+        if (prepared is null) return;
+        if (pending is { } completed)
+        {
+            pendingRollingDeceleration = null;
+            completed.Completion.SetResult(application);
+        }
         var utc = packetBuffer.Clock.GetUtcNow();
         var output = packetBuffer.CommitSelected(batch.Generation,
             current => trackerCoordinator.CommitSelectedPeriodic(prepared, current, utc));

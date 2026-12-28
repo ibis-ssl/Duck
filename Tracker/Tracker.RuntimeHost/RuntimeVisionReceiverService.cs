@@ -24,6 +24,7 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
     private readonly RuntimeMatchRecordingSession recordingSession;
     private readonly ILogger<RuntimeVisionReceiverService> logger;
     private readonly McapHostExecutionFailure executionFailure;
+    private readonly RuntimeHostOperationLoop operationLoop;
 
     /// <summary>
     /// RuntimeHost receiver options、latest packet buffer、logger を受け取って receiver を作成する。
@@ -31,15 +32,18 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
     /// <param name="options">Vision receiver の設定。</param>
     /// <param name="packetBuffer">最新の受信 packet を保持する buffer。</param>
     /// <param name="diagnostics">受信結果を記録する診断オブジェクト。</param>
+    /// <param name="recordingSession">原受信を保持する試合録画。</param>
     /// <param name="logger">receiver のログ出力先。</param>
     /// <param name="executionFailure">実行中の障害原因をホストと共有する状態。</param>
+    /// <param name="operationLoop">受信の準備・終了を内部モデル変更の受付に伝える調停先。</param>
     public RuntimeVisionReceiverService(
         IOptions<RuntimeVisionReceiverOptions> options,
         RuntimeVisionPacketBuffer packetBuffer,
         RuntimeVisionReceiverDiagnostics diagnostics,
         RuntimeMatchRecordingSession recordingSession,
         ILogger<RuntimeVisionReceiverService> logger,
-        McapHostExecutionFailure executionFailure)
+        McapHostExecutionFailure executionFailure,
+        RuntimeHostOperationLoop operationLoop)
     {
         this.options = options;
         this.packetBuffer = packetBuffer;
@@ -47,6 +51,7 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
         this.recordingSession = recordingSession;
         this.logger = logger;
         this.executionFailure = executionFailure;
+        this.operationLoop = operationLoop;
     }
 
     /// <summary>
@@ -98,6 +103,7 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
                 joinedInterfaces,
                 stoppingToken);
 
+            operationLoop.SetVisionReceiverLifetime(stoppingToken);
             try
             {
                 while (!stoppingToken.IsCancellationRequested)
@@ -130,6 +136,7 @@ internal sealed class RuntimeVisionReceiverService : BackgroundService
             }
             finally
             {
+                operationLoop.SetVisionReceiverLifetime(null);
                 diagnosticsTimer.Dispose();
                 await diagnosticsTask;
             }

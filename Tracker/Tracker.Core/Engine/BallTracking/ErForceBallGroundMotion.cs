@@ -1,11 +1,56 @@
 namespace Tracker.Core.Balls;
 
+/// <summary>地上減速度を実効モデルに設定した内部結果。前後が同値の場合は変更なし。</summary>
+/// <param name="PreviousValue">設定前の実効減速度（m/s²）。</param>
+/// <param name="Value">設定後の実効減速度（m/s²）。</param>
+/// <param name="InternalCutoffNs">既存周期の内部時刻（ns）。原点なしで設定した場合は null。</param>
+internal readonly record struct GroundRollingDecelerationApplication(float PreviousValue, float Value, long? InternalCutoffNs);
+
 /// <summary>複製候補が共有する転がり減速度と跳ね返りの減衰モデル。</summary>
 /// <param name="rollingDeceleration">転がり減速度の大きさ（m/s²）。</param>
 internal sealed class BallMotionModel(float rollingDeceleration)
 {
-    /// <summary>地上球の転がり減速度の大きさ（m/s²）。</summary>
-    internal float RollingDeceleration { get; set; } = rollingDeceleration;
+    private float initialRollingDeceleration = rollingDeceleration;
+    private readonly List<(long CutoffNs, float Value)> changes = [];
+
+    /// <summary>観測原点のない期間は初期値を、既存周期では過去の観測に旧値を残す境界値を設定する。</summary>
+    internal GroundRollingDecelerationApplication SetRollingDeceleration(float value, long? cutoffNs)
+    {
+        var previous = changes.Count == 0 ? initialRollingDeceleration : changes[^1].Value;
+        if (value == previous) return new(previous, previous, cutoffNs);
+        if (cutoffNs is long cutoff) changes.Add((cutoff, value));
+        else initialRollingDeceleration = value;
+        return new(previous, value, cutoffNs);
+    }
+
+    /// <summary>元の時計と候補を破棄する既存の初期化後も、最後の実効値を新しい初期値とする。</summary>
+    internal void ResetCutoffs()
+    {
+        if (changes.Count == 0) return;
+        initialRollingDeceleration = changes[^1].Value;
+        changes.Clear();
+    }
+
+    /// <summary>基点の係数と、照会区間の内側にある最初の切替境界の位置を取得する。</summary>
+    internal (float Value, int? BoundaryIndex) GetRollingSegment(long fromNs, long toNs)
+    {
+        var low = 0;
+        var high = changes.Count;
+        while (low < high)
+        {
+            var middle = low + (high - low) / 2;
+            if (changes[middle].CutoffNs <= fromNs) low = middle + 1;
+            else high = middle;
+        }
+        return (low == 0 ? initialRollingDeceleration : changes[low - 1].Value,
+            low < changes.Count && changes[low].CutoffNs < toNs ? low : null);
+    }
+
+    /// <summary>区間で次に使う時刻を取得する。照会時刻以上の境界は現在区間に含めない。</summary>
+    internal (long EndNs, float NextValue) GetRollingSegmentEnd(int boundaryIndex, long toNs) =>
+        boundaryIndex < changes.Count && changes[boundaryIndex].CutoffNs < toNs
+            ? changes[boundaryIndex]
+            : (toNs, 0);
     /// <summary>飛行の跳ね返り後の平面速度倍率。</summary>
     internal float XyDamping { get; set; } = .60f;
     /// <summary>飛行の跳ね返り後の垂直速度倍率。</summary>
@@ -164,15 +209,41 @@ internal sealed class ErForceBallGroundMotion
         if (timeNs < LastObservationNs) throw new InvalidOperationException("球の補正時刻より前の予測は比較対象外です。");
 
         var dt = (timeNs - LastObservationNs) * 1e-9;
-        var speedLoss = (float)(model.RollingDeceleration * dt);
+        var (coefficient, boundary) = model.GetRollingSegment(LastObservationNs, timeNs);
         var speed = Math.Sqrt(x.V * x.V + y.V * y.V);
         var angle = Math.Atan2(y.V, x.V);
-        var slowsBelowZero = speed < speedLoss;
-        var planarLoss = slowsBelowZero ? speed : speedLoss;
-        var deltaX = -planarLoss * Math.Cos(angle);
-        var deltaY = -planarLoss * Math.Sin(angle);
-        x.Extrapolate(dt, deltaX * dt / 2, slowsBelowZero ? -x.V / 2 : deltaX);
-        y.Extrapolate(dt, deltaY * dt / 2, slowsBelowZero ? -y.V / 2 : deltaY);
+        if (boundary is int index)
+        {
+            var segmentStart = LastObservationNs;
+            var segmentSpeed = speed;
+            double displacement = 0;
+            while (segmentStart < timeNs)
+            {
+                var (end, nextCoefficient) = model.GetRollingSegmentEnd(index++, timeNs);
+                var segmentDt = (end - segmentStart) * 1e-9;
+                var loss = (float)(coefficient * segmentDt);
+                displacement += segmentSpeed * segmentDt - Math.Min(segmentSpeed, loss) * segmentDt / 2;
+                // 区分の末端にも既存の低速処理を適用し、補正基点・共分散は切替時刻で更新しない。
+                segmentSpeed -= segmentSpeed < loss ? segmentSpeed / 2 : loss;
+                segmentStart = end;
+                coefficient = nextCoefficient;
+            }
+
+            var correction = displacement - speed * dt;
+            var speedChange = segmentSpeed - speed;
+            x.Extrapolate(dt, correction * Math.Cos(angle), speedChange * Math.Cos(angle));
+            y.Extrapolate(dt, correction * Math.Sin(angle), speedChange * Math.Sin(angle));
+        }
+        else
+        {
+            var speedLoss = (float)(coefficient * dt);
+            var slowsBelowZero = speed < speedLoss;
+            var planarLoss = slowsBelowZero ? speed : speedLoss;
+            var deltaX = -planarLoss * Math.Cos(angle);
+            var deltaY = -planarLoss * Math.Sin(angle);
+            x.Extrapolate(dt, deltaX * dt / 2, slowsBelowZero ? -x.V / 2 : deltaX);
+            y.Extrapolate(dt, deltaY * dt / 2, slowsBelowZero ? -y.V / 2 : deltaY);
+        }
         z.Extrapolate(dt, -z.P / 2, -z.V / 2);
     }
 

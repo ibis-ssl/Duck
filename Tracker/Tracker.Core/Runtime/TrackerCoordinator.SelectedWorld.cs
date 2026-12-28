@@ -1,3 +1,5 @@
+using Tracker.Core.Balls;
+
 namespace Tracker.Core;
 
 /// <summary>選択世界の受信登録、周期確定と公開を調停する。</summary>
@@ -75,9 +77,22 @@ public sealed partial class TrackerCoordinator
         return result;
     }
 
-    /// <summary>周期の同じ単調時刻から一回だけ公開候補を確定する。送信は呼出側の世代境界でコミットする。</summary>
-    internal PublishedTrackerOutput? PrepareSelectedPeriodic(long queryTimestamp, long receiveGeneration)
+    /// <summary>受理した観測原点がない場合に、周期や公開を進めず地上減速度を設定する。</summary>
+    internal GroundRollingDecelerationApplication? TrySetSelectedInitialRollingDeceleration(float value)
     {
+        lock (gate)
+            return UsesSelectedWorld ? ((TrackerEngine)engine).TrySetSelectedRollingDeceleration(value) : null;
+    }
+
+    /// <summary>地上減速度の変更要求なしで、従来の選択周期を確定する。</summary>
+    internal PublishedTrackerOutput? PrepareSelectedPeriodic(long queryTimestamp, long receiveGeneration) =>
+        PrepareSelectedPeriodic(queryTimestamp, receiveGeneration, null, out _);
+
+    /// <summary>既存周期で公開候補を凍結した後に地上減速度を設定する。送信や公開の成否は適用と独立する。</summary>
+    internal PublishedTrackerOutput? PrepareSelectedPeriodic(long queryTimestamp, long receiveGeneration,
+        float? rollingDeceleration, out GroundRollingDecelerationApplication? application)
+    {
+        application = null;
         lock (gate)
         {
             if (!UsesSelectedWorld) return null;
@@ -86,8 +101,11 @@ public sealed partial class TrackerCoordinator
             if (preparedSelectedOutput is not null)
                 throw new InvalidOperationException("選択周期確定結果が未処理です。");
             lastSelectedElapsed = elapsed;
-            var output = ((TrackerEngine)engine).PrepareSelectedWorld(elapsed, ++selectedPeriod,
+            var tracker = (TrackerEngine)engine;
+            var output = tracker.PrepareSelectedWorld(elapsed, ++selectedPeriod,
                 receiveGeneration, checked(periodicFrameNumber + 1), currentSettings, currentPublisherOptions);
+            if (rollingDeceleration is float value && output.Outcome != SelectedPublicationOutcome.Fault)
+                application = tracker.TrySetSelectedRollingDeceleration(value, output.InternalQueryNs);
             preparedDetectionReceivedAt = lastRegisteredDetection is { } detection && detection.Generation == output.WorldGeneration
                 ? detection.ReceivedAt : null;
             preparedSelectedOutput = output;

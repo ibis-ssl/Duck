@@ -98,7 +98,9 @@ public static class RuntimeHostServiceCollectionExtensions
             serviceProvider.GetRequiredService<RuntimeMatchRecordingSession>(),
             serviceProvider.GetRequiredService<IOptionsMonitor<RuntimeTrackerOptions>>(),
             serviceProvider.GetRequiredService<TimeProvider>(),
-            serviceProvider.GetRequiredService<IOptionsMonitor<RuntimeHostOptions>>()));
+            serviceProvider.GetRequiredService<IOptionsMonitor<RuntimeHostOptions>>(),
+            recordingConfigured: !string.IsNullOrWhiteSpace(
+                serviceProvider.GetRequiredService<IOptions<RuntimeMatchRecordingOptions>>().Value.DirectoryPath)));
         services.AddSingleton<IRuntimeHostTickSource, RuntimeHostPeriodicTickSource>();
         services.AddSingleton<McapHostExecutionFailure>();
         services.AddSingleton<RuntimeMatchRecordingSession>();

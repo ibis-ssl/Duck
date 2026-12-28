@@ -157,6 +157,14 @@ internal sealed class ErForceWorldComparison(float rollingDeceleration, float xy
         }
     }
 
+    /// <summary>原点のない初期値か、確定済みの内部周期時刻でのみ地上減速度を設定する。</summary>
+    internal GroundRollingDecelerationApplication? TrySetRollingDeceleration(float value, long? cutoffNs)
+    {
+        if (Failure is not null) return null;
+        if (clockOriginNs is null) return balls.SetRollingDeceleration(value);
+        return cutoffNs is long cutoff && Latest?.QueryNs == cutoff ? balls.SetRollingDeceleration(value, cutoff) : null;
+    }
+
     /// <summary>受信時に校正を反映する。球側の世界射影はこの最新校正を使う。</summary>
     internal void UpdateGeometry(SSL_GeometryData geometry) => balls.UpdateGeometry(geometry);
 

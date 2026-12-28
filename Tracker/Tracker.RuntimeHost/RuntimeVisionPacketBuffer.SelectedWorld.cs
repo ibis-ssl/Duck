@@ -1,4 +1,5 @@
 using Tracker.Core;
+using Tracker.Core.Balls;
 
 namespace Tracker.RuntimeHost;
 
@@ -56,6 +57,13 @@ public sealed partial class RuntimeVisionPacketBuffer
             available.Writer.TryWrite(true);
             return [];
         }
+    }
+
+    /// <summary>未登録の検出が受信済みなら、通常周期に判断を任せて初期値操作で入力順を追い越さない。</summary>
+    internal GroundRollingDecelerationApplication? TryBeforeQueuedDetection(Func<GroundRollingDecelerationApplication?> apply)
+    {
+        lock (gate)
+            return selectedPackets.Exists(static packet => packet.Packet.Detection is not null) ? null : apply();
     }
 
     /// <summary>受信束を一度分離した直後の単調照会時刻と世代、破棄範囲を取得する。</summary>
