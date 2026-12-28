@@ -13,6 +13,8 @@ internal sealed class GroundRollingOperationService
     private readonly Guid instance;
     private readonly TimeProvider clock;
     private readonly HashSet<GroundRollingOperationId> unreadable = [];
+    private readonly Dictionary<GroundRollingOperationId, (GroundRollingOperationIntent Intent, GroundRollingOperationResult? Result)> observed = [];
+    private readonly Dictionary<GroundRollingOperationId, GroundRollingOperationIntent> unacceptedWrites = [];
     private ActiveOperation? active;
 
     /// <summary>認可済み設定元専用の既存ディレクトリと、この実行の受付区間・個体を受け取る。</summary>
@@ -68,9 +70,12 @@ internal sealed class GroundRollingOperationService
                 if (state.Value == request.Value) return Done(GroundRollingOperationStatus.Unchanged);
 
                 var proposed = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, state.Value, clock.GetUtcNow());
+                unacceptedWrites.Add(request.Id, proposed);
                 journal.WriteIntent(proposed);
-                if (Read(request.Id) != (proposed, null))
+                if (journal.Read(request.Id) != (proposed, null))
                     return Task.FromResult(Unavailable(request.Id, new InvalidDataException("地上減速度の変更意図を確定できません。")));
+                observed.Add(request.Id, (proposed, null));
+                unacceptedWrites.Remove(request.Id);
                 operation = new(proposed);
                 active = operation;
             }
@@ -126,12 +131,35 @@ internal sealed class GroundRollingOperationService
         }
     }
 
-    /// <summary>照合済みのIDだけを読取障害の保留対象から外す。</summary>
+    /// <summary>観測済みの記録を保護し、確定根拠または適用前失敗の証明が揃ったときだけ読取障害を解除する。</summary>
     private (GroundRollingOperationIntent?, GroundRollingOperationResult?) Read(GroundRollingOperationId id)
     {
-        var records = journal.Read(id);
+        var (intent, result) = journal.Read(id);
+        if (observed.TryGetValue(id, out var prior)
+            && (intent != prior.Intent || prior.Result is not null && result != prior.Result))
+            throw new InvalidDataException("観測済みの地上減速度の操作記録と一致しません。");
+
+        var isActive = active is { } current && current.Intent.Request.Id == id;
+        if (isActive && result is not null && result != active!.Result)
+            throw new InvalidDataException("処理中の操作の反映根拠と一致しません。");
+
+        if (unacceptedWrites.TryGetValue(id, out var proposed))
+        {
+            // 空を確認してBを書き始めたが、Cへ進んでいない場合に限って未受付を証明できる。
+            if ((intent is not null && intent != proposed) || result is not null)
+                throw new InvalidDataException("未受付の操作の変更意図と一致しません。");
+            unacceptedWrites.Remove(id);
+        }
+        else if (unreadable.Contains(id) && result is null)
+        {
+            // 現在の予約は正しいBからDだけを再試行できるが、他の操作には開放しない。
+            if (isActive && intent == active!.Intent) return (intent, null);
+            throw new InvalidDataException("地上減速度の操作の反映根拠を照合できません。");
+        }
+
+        if (intent is not null) observed[id] = (intent, result);
         unreadable.Remove(id);
-        return records;
+        return (intent, result);
     }
 
     /// <summary>照合不能なIDを保持し、成否を確定せず保存障害を返す。</summary>

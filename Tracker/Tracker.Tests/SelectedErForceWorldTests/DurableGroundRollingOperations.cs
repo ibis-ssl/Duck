@@ -259,9 +259,9 @@ public sealed partial class SelectedErForceWorldTests
         Assert.False(File.Exists(files.Intent(other)));
         if (fault == "unreadable") Directory.Delete(path);
         else File.Delete(path);
-        // 破損が解消し、未記録と確認できた場合には新規変更を再開できる。
-        Assert.Equal(GroundRollingOperationStatus.Confirmed, (await service.SubmitAsync(other)).Status);
-        Assert.Equal(.30f, live.Loop.GetGroundRollingMutationState().Value);
+        // 隔離だけでは未知IDに既存操作がなかったと証明できない。
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(other)).Status);
+        Assert.Equal(.33f, live.Loop.GetGroundRollingMutationState().Value);
     }
 
     /// <summary>ファイル名が存在しても別操作のDでは成功を返さない。</summary>
@@ -344,6 +344,101 @@ public sealed partial class SelectedErForceWorldTests
         Assert.True(File.Exists(files.Result(request)));
     }
 
+    /// <summary>確認済み操作の控えを失っても、新規受付に戻さない。元のB/Dの完全一致でだけ復旧する。</summary>
+    [Theory]
+    [InlineData("result-only")]
+    [InlineData("stopped")]
+    [InlineData("different-request")]
+    public async Task DurableGroundRollingConfirmedLossCannotReopenIntake(string scenario)
+    {
+        using var files = new RollingOperationFiles();
+        var clock = new Clock();
+        var live = CreateRollingDecelerationFixture(clock, .33);
+        using var lifetime = new CancellationTokenSource();
+        using var resumed = new CancellationTokenSource();
+        live.Loop.SetVisionReceiverLifetime(lifetime.Token);
+        var stopped = scenario == "stopped";
+        var service = files.Open(live.Loop, stopped ? new ReceiptClock(lifetime.Cancel) : clock);
+        var first = files.Request(.26f);
+        var original = await service.SubmitAsync(first);
+        var originalResult = Assert.IsType<GroundRollingOperationResult>(original.Result);
+        Assert.Equal(stopped ? GroundRollingOutcome.Stopped : GroundRollingOutcome.Applied, originalResult.Outcome);
+        if (stopped) live.Loop.SetVisionReceiverLifetime(resumed.Token);
+        Assert.Equal(original, await service.SubmitAsync(first));
+
+        var unchangedState = live.Loop.GetGroundRollingMutationState();
+        var other = files.Request(.30f, unchangedState.Generation);
+        var conflicting = first with { Value = other.Value, BaseGeneration = other.BaseGeneration };
+        Assert.Equal(GroundRollingOperationStatus.DifferentRequest, (await service.SubmitAsync(conflicting)).Status);
+
+        var intent = files.Intent(first);
+        var result = files.Result(first);
+        var intentBytes = File.ReadAllBytes(intent);
+        var resultBytes = File.ReadAllBytes(result);
+        var damaged = scenario == "result-only" ? result : intent;
+        File.WriteAllText(damaged, "{");
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(first)).Status);
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(other)).Status);
+        File.Move(damaged, damaged + ".quarantine");
+        if (damaged == intent) File.Move(result, result + ".quarantine");
+
+        // 同一内容、同じIDの別内容、別IDのいずれも、隔離後の欠落で新規受付しない。
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(first)).Status);
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(conflicting)).Status);
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(other)).Status);
+        Assert.Equal(unchangedState, live.Loop.GetGroundRollingMutationState());
+        Assert.False(File.Exists(result));
+        Assert.False(File.Exists(files.Intent(other)));
+
+        // 正しい形のB/Dでも観測済みのDと違えば復旧にならない。
+        File.WriteAllBytes(intent, intentBytes);
+        File.WriteAllText(result, System.Text.Json.JsonSerializer.Serialize(originalResult with
+        {
+            ConfirmedAtUtc = originalResult.ConfirmedAtUtc.AddSeconds(1)
+        }));
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(first)).Status);
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(other)).Status);
+        Assert.Equal(unchangedState, live.Loop.GetGroundRollingMutationState());
+
+        File.WriteAllBytes(result, resultBytes);
+        Assert.Equal(original, await service.SubmitAsync(first));
+        Assert.Equal(GroundRollingOperationStatus.DifferentRequest, (await service.SubmitAsync(conflicting)).Status);
+        Assert.Equal(unchangedState, live.Loop.GetGroundRollingMutationState());
+        var acceptedNext = Assert.IsType<GroundRollingOperationResult>((await service.SubmitAsync(other)).Result);
+        Assert.Equal(GroundRollingOutcome.Applied, acceptedNext.Outcome);
+        Assert.Equal((.30f, unchangedState.Generation + 1),
+            (live.Loop.GetGroundRollingMutationState().Value, live.Loop.GetGroundRollingMutationState().Generation));
+        Assert.Equal(original, await service.SubmitAsync(first));
+        Assert.Equal(intentBytes, File.ReadAllBytes(intent));
+        Assert.Equal(resultBytes, File.ReadAllBytes(result));
+    }
+
+    /// <summary>起動後に初めて発見した破損も隔離では解消せず、以前の有効な組の復旧で同じ結果を返す。</summary>
+    [Fact]
+    public async Task DurableGroundRollingUnknownCorruptionNeedsARecoveredPair()
+    {
+        using var files = new RollingOperationFiles();
+        var clock = new Clock();
+        var live = CreateRollingDecelerationFixture(clock, .33);
+        using var lifetime = new CancellationTokenSource();
+        live.Loop.SetVisionReceiverLifetime(lifetime.Token);
+        var prior = files.Open(live.Loop, clock);
+        var request = files.Request(.26f);
+        var original = await prior.SubmitAsync(request);
+        Assert.Equal(GroundRollingOperationStatus.Confirmed, original.Status);
+        var path = files.Result(request);
+        var originalBytes = File.ReadAllBytes(path);
+        File.WriteAllText(path, "{");
+        var restarted = CreateRollingDecelerationFixture(new Clock(), .33);
+        var service = files.Open(restarted.Loop, clock, newRun: true);
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(request)).Status);
+        File.Move(path, path + ".quarantine");
+        Assert.Equal(GroundRollingOperationStatus.StorageUnavailable, (await service.SubmitAsync(request)).Status);
+        File.WriteAllBytes(path, originalBytes);
+        Assert.Equal(original, await service.SubmitAsync(request));
+        Assert.Equal((.33f, 0L), (restarted.Loop.GetGroundRollingMutationState().Value, restarted.Loop.GetGroundRollingMutationState().Generation));
+    }
+
     /// <summary>Bの時刻を取得するときに一度だけ受付と保存の間の事象を発生させる。</summary>
     private sealed class ReceiptClock(Action beforeIntent) : TimeProvider
     {
@@ -363,16 +458,23 @@ public sealed partial class SelectedErForceWorldTests
         private readonly Guid intake = Guid.NewGuid();
         private readonly Guid instance = Guid.NewGuid();
         private const string Scope = "fixture:same-profile";
+        /// <summary>試験だけが作成・削除する専用の操作記録ディレクトリ。</summary>
         internal string DirectoryName { get; } = Directory.CreateTempSubdirectory("duck-rolling-operations-").FullName;
 
+        /// <summary>同じ保存先で受付区間と個体を維持し、新実行の指定時だけ双方を更新する。</summary>
         internal GroundRollingOperationService Open(RuntimeHostOperationLoop loop, TimeProvider clock, bool newRun = false) =>
             new(loop, DirectoryName, Scope, newRun ? Guid.NewGuid() : intake, newRun ? Guid.NewGuid() : instance, clock);
+        /// <summary>現在の試験実行を宛先とする未使用IDの要求を作る。</summary>
         internal GroundRollingOperationRequest Request(float value, long generation = 0) =>
             new(new(intake, Guid.NewGuid()), Scope, instance, generation, value);
+        /// <summary>Bの確定名を取得して保存・障害の状態を実ファイルで確認する。</summary>
         internal string Intent(GroundRollingOperationRequest request) => Record(request, "intent");
+        /// <summary>Dの独立した確定名を取得して保存・障害の状態を実ファイルで確認する。</summary>
         internal string Result(GroundRollingOperationRequest request) => Record(request, "result");
+        /// <summary>試験の専用ディレクトリで指定した区間・操作・記録種別の確定名を再現する。</summary>
         private string Record(GroundRollingOperationRequest request, string kind) =>
             Path.Combine(DirectoryName, $"{request.Id.Intake:N}-{request.Id.Operation:N}.{kind}.json");
+        /// <summary>試験が所有する一時ディレクトリと配下のデータのみを片付ける。</summary>
         public void Dispose() { if (Directory.Exists(DirectoryName)) Directory.Delete(DirectoryName, recursive: true); }
     }
 }
