@@ -19,6 +19,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
 
     internal IReadOnlyList<(int Order, bool IsIncluded)> VisionPortSteps { get; private set; } = [];
 
+    /// <summary>上書き後の起動設定を検証し、選択プロファイルの YAML 設計値と起動時実効値を別々に保持する。</summary>
     internal static async Task<HostApplicationBuilder> CreateBuilderAsync(
         string[] args, CancellationToken cancellationToken = default)
     {
@@ -71,7 +72,10 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
 
         configuration.Sources.Insert(yamlIndex, yaml);
         RuntimeHostConfigurationInspection.ValidateVisionPort(configuration);
-        Validate(configuration);
+        var tracker = Validate(configuration);
+        var profileName = tracker.EngineSettings.ProfileName;
+        builder.Services.AddSingleton(new RuntimeBallModelStartupValues(
+            profileName, yaml.ResolveDesignBallModel(profileName), tracker.SelectedWorld!));
         ConfigureHostServices(builder);
         return builder;
     }
@@ -100,7 +104,7 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
     }
 
     /// <summary>ER-Force単一周期世界の構成・受信送信の値を起動前に検査する。</summary>
-    private static void Validate(IConfiguration configuration)
+    private static TrackerRuntimeResolvedOptions Validate(IConfiguration configuration)
     {
         ValidateRemovedModeSettings(configuration);
         ValidateBallModelShape(configuration);
@@ -123,6 +127,25 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
             || (receive.Enabled && (!IsIPv4(receive.MulticastAddress) || !IsOptionalIPv4(receive.InterfaceAddress))))
         {
             throw new InvalidDataException();
+        }
+
+        return tracker;
+    }
+
+    /// <summary>起動に採用したプロファイルについて、上書きを含まない YAML の球モデルを解決する。</summary>
+    private ErForceBallModel? ResolveDesignBallModel(string profileName)
+    {
+        using var configuration = new ConfigurationRoot([this]);
+        try
+        {
+            var model = configuration.GetSection($"Tracker:Profiles:{profileName}:ErForceBallModel")
+                .Get<RuntimeErForceBallModelOptions>();
+            return RuntimeTrackerConfigurationResolver.ResolveSelectedModel(profileName, model);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            // 上書きで不足や範囲外を修正した起動は維持し、YAML 単独の有効な設計値だけを未取得とする。
+            return null;
         }
     }
 
@@ -232,3 +255,6 @@ internal sealed class RuntimeHostYaml : ConfigurationProvider, IConfigurationSou
 
     IConfigurationProvider IConfigurationSource.Build(IConfigurationBuilder builder) => this;
 }
+
+/// <summary>起動時に選ばれたプロファイルの設計値と実効値。YAML の明示モデルが不正なら設計値は未取得になる。</summary>
+internal sealed record RuntimeBallModelStartupValues(string ProfileName, ErForceBallModel? DesignModel, ErForceBallModel StartupModel);

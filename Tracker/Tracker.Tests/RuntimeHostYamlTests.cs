@@ -16,6 +16,7 @@ using Tracker.RuntimeHost;
 namespace Tracker.Tests;
 
 /// <summary>単体起動時の YAML の既定値、出典、上書き順と異常時の停止を検証します。</summary>
+[Collection("Process environment")]
 public sealed class RuntimeHostYamlTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("duck-yaml-");
@@ -239,11 +240,9 @@ public sealed class RuntimeHostYamlTests : IDisposable
         }
 
         var builder = await CreateBuilderAsync([]);
-        builder.Services.AddRuntimeHost(builder.Configuration);
-        using var provider = builder.Services.BuildServiceProvider();
         var expected = model?.Contains("ZDamping: 0 }", StringComparison.Ordinal) == true
             ? new ErForceBallModel(0, 0, 0) : new ErForceBallModel(.26, .69, .43);
-        Assert.Equal(expected, provider.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld);
+        AssertStartupBallModels(builder, "default", expected, expected);
     }
 
     /// <summary>合成後のモデル形状を検査して無視される引数や枝を拒否する。</summary>
@@ -275,10 +274,113 @@ public sealed class RuntimeHostYamlTests : IDisposable
         }
 
         var builder = await CreateBuilderAsync(args);
+        AssertStartupBallModels(builder, "default", new ErForceBallModel(.26, .69, .43), new ErForceBallModel(.26, .5, .43));
+    }
+
+    /// <summary>YAML にモデルがなければ設計値はプロファイルの既定値とし、起動値だけを引数で変更できる。</summary>
+    [Theory]
+    [InlineData("default", .26, .69, .43, false)]
+    [InlineData("sim", .35, .71, .57, false)]
+    [InlineData("sim", .35, .71, .57, true)]
+    public async Task MissingModelUsesDefaultForSelectedProfile(string profile, double rolling, double xy, double z, bool useCli)
+    {
+        Write("appsettings.yaml", """
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    Profiles:
+                      sim: { Publish: { Port: 11010 } }
+            """);
+        var builder = await CreateBuilderAsync(useCli
+            ? [$"--profile={profile}", $"--Tracker:Profiles:{profile}:ErForceBallModel:RollingDeceleration=0.33",
+                $"--Tracker:Profiles:{profile}:ErForceBallModel:XyDamping=0.69", $"--Tracker:Profiles:{profile}:ErForceBallModel:ZDamping=0.43"]
+            : [$"--profile={profile}"]);
+        var expected = new ErForceBallModel(rolling, xy, z);
+        AssertStartupBallModels(builder, profile, expected, useCli ? new ErForceBallModel(.33, .69, .43) : expected);
+    }
+
+    /// <summary>実際の環境変数と引数で上書きしても、選択プロファイルの設計値は合成済み YAML から得る。</summary>
+    [Theory]
+    [InlineData(false, .31)]
+    [InlineData(true, .33)]
+    public async Task StartupModelKeepsComposedDesignValuesBeforeEnvironmentAndCli(bool useCli, double rolling)
+    {
+        Write("models.yaml", """
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    Profiles:
+                      sim:
+                        ErForceBallModel: { RollingDeceleration: 0.29, XyDamping: 0.62, ZDamping: 0.45 }
+            """);
+        Write("appsettings.yaml", """
+            version: 1
+            includes:
+              - file: models.yaml
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    ActiveProfileName: default
+                    Profiles:
+                      sim:
+                        ErForceBallModel: { RollingDeceleration: 0.26 }
+            """);
+        const string variable = "Tracker__Profiles__sim__ErForceBallModel__RollingDeceleration";
+        var previous = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, "0.31");
+            var builder = await CreateBuilderAsync(useCli
+                ? ["--profile=sim", "--Tracker:Profiles:sim:ErForceBallModel:RollingDeceleration=0.33"]
+                : ["--profile=sim"]);
+            AssertStartupBallModels(builder, "sim", new ErForceBallModel(.26, .62, .45), new ErForceBallModel(rolling, .62, .45));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+        }
+    }
+
+    /// <summary>不完全または範囲外の YAML を引数で修正した場合、起動を維持し、設計値を取得済みにしない。</summary>
+    [Theory]
+    [InlineData("XyDamping: 0.69, ZDamping: 0.43")]
+    [InlineData("RollingDeceleration: -1, XyDamping: 0.69, ZDamping: 0.43")]
+    public async Task CorrectedStartupModelDoesNotInventDesignValues(string model)
+    {
+        Write("appsettings.yaml", $$"""
+            version: 1
+            instances:
+              - name: tracker
+                kind: duck.runtime
+                settings:
+                  Tracker:
+                    Profiles:
+                      default:
+                        ErForceBallModel: { {{model}} }
+            """);
+        var builder = await CreateBuilderAsync(["--Tracker:Profiles:default:ErForceBallModel:RollingDeceleration=0.33"]);
+        AssertStartupBallModels(builder, "default", null, new ErForceBallModel(.33, .69, .43));
+    }
+
+    /// <summary>実際のホスト登録から選択プロファイル・設計値・起動値を期待値と照合し、追跡側に起動値が渡ることを確認する。</summary>
+    private static void AssertStartupBallModels(
+        HostApplicationBuilder builder, string profileName, ErForceBallModel? design, ErForceBallModel startup)
+    {
         builder.Services.AddRuntimeHost(builder.Configuration);
-        using var provider = builder.Services.BuildServiceProvider();
-        Assert.Equal(new ErForceBallModel(.26, .5, .43),
-            provider.GetRequiredService<TrackerRuntimeResolvedOptions>().SelectedWorld);
+        using var host = builder.Build();
+        var tracker = host.Services.GetRequiredService<TrackerRuntimeResolvedOptions>();
+        var models = host.Services.GetRequiredService<RuntimeBallModelStartupValues>();
+        Assert.Equal(profileName, tracker.EngineSettings.ProfileName);
+        Assert.Equal(new RuntimeBallModelStartupValues(profileName, design, startup), models);
+        Assert.Equal(startup, tracker.SelectedWorld);
     }
 
     /// <summary>観測領域に欠落、余分な座標、型違い、非有限値、逆転があれば起動の前に拒否する。</summary>

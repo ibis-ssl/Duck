@@ -38,7 +38,7 @@ public static class RuntimeTrackerConfigurationResolver
             ? "default"
             : options.ActiveProfileName;
         var profile = ResolveProfile(options, profileName);
-        var selectedModel = historical ? null : ResolveSelectedModel(profileName, profile);
+        var selectedModel = historical ? null : ResolveSelectedModel(profileName, profile.ErForceBallModel);
 
         return new TrackerRuntimeResolvedOptions
         {
@@ -79,12 +79,12 @@ public static class RuntimeTrackerConfigurationResolver
     }
 
     /// <summary>固定原典の配布値を既定とし、指定があるときは3係数全てを検証する。</summary>
-    private static ErForceBallModel ResolveSelectedModel(string profileName, RuntimeTrackerProfileOptions profile)
+    internal static ErForceBallModel ResolveSelectedModel(string profileName, RuntimeErForceBallModelOptions? options)
     {
-        if (profile.ErForceBallModel is null)
+        if (options is null)
             return string.Equals(profileName, "sim", StringComparison.OrdinalIgnoreCase)
                 ? new ErForceBallModel(.35, .71, .57) : new ErForceBallModel(.26, .69, .43);
-        if (profile.ErForceBallModel is not { RollingDeceleration: double rolling, XyDamping: double xy, ZDamping: double z })
+        if (options is not { RollingDeceleration: double rolling, XyDamping: double xy, ZDamping: double z })
             throw new InvalidOperationException("球モデルを指定する場合は3係数全てを指定してください。");
         var model = new ErForceBallModel(rolling, xy, z);
         model.Validate();
