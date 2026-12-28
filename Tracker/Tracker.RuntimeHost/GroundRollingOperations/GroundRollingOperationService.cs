@@ -1,0 +1,160 @@
+using System.Text.Json;
+
+namespace Tracker.RuntimeHost;
+
+/// <summary>設定元の単一書き込み所有者として、同期境界の外でBとDを管理する内部受付。</summary>
+internal sealed class GroundRollingOperationService
+{
+    private readonly object controlGate = new();
+    private readonly GroundRollingOperationJournal journal;
+    private readonly RuntimeHostOperationLoop loop;
+    private readonly string scope;
+    private readonly Guid intake;
+    private readonly Guid instance;
+    private readonly TimeProvider clock;
+    private readonly HashSet<GroundRollingOperationId> unreadable = [];
+    private ActiveOperation? active;
+
+    /// <summary>認可済み設定元専用の既存ディレクトリと、この実行の受付区間・個体を受け取る。</summary>
+    internal GroundRollingOperationService(RuntimeHostOperationLoop loop, string directory, string scope,
+        Guid intake, Guid instance, TimeProvider? clock = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        if (intake == Guid.Empty || instance == Guid.Empty) throw new ArgumentException("受付区間と個体が必要です。");
+        this.loop = loop;
+        this.scope = scope;
+        this.intake = intake;
+        this.instance = instance;
+        this.clock = clock ?? TimeProvider.System;
+        journal = new(Path.GetFullPath(directory), scope);
+        loop.AttachGroundRollingOperationService(this);
+    }
+
+    /// <summary>既知IDを先に照合し、新規の実変更だけを保存してから適用する。</summary>
+    internal Task<GroundRollingOperationReceipt> SubmitAsync(GroundRollingOperationRequest request)
+    {
+        if (request.Scope != scope) return Done(GroundRollingOperationStatus.WrongScope);
+        if (!request.IsValid()) return Done(GroundRollingOperationStatus.InvalidRequest);
+        if (request.Value == 0) request = request with { Value = 0 };
+        GroundRollingMutationState state;
+        ActiveOperation operation;
+        lock (controlGate)
+        {
+            try
+            {
+                var (intent, result) = Read(request.Id);
+                if (intent is not null && intent.Request != request) return Done(GroundRollingOperationStatus.DifferentRequest);
+                if (active is { } current && current.Intent.Request.Id == request.Id)
+                {
+                    if (current.Intent != intent) return Task.FromResult(Unavailable(request.Id,
+                        new InvalidDataException("処理中の地上減速度の変更意図が読み戻せません。")));
+                    if (current.Result is null) return Done(GroundRollingOperationStatus.Pending);
+                    return Task.FromResult(Confirm(current, result));
+                }
+                if (result is not null) return Task.FromResult(new GroundRollingOperationReceipt(GroundRollingOperationStatus.Confirmed, result));
+                if (intent is not null) return Done(GroundRollingOperationStatus.Unconfirmed);
+
+                if (request.Id.Intake != intake || request.Instance != instance) return Done(GroundRollingOperationStatus.StaleInstance);
+                if (active is not null) return Done(GroundRollingOperationStatus.Busy);
+                foreach (var id in unreadable.ToArray())
+                {
+                    try { _ = Read(id); }
+                    catch (Exception ex) when (IsStorageFailure(ex)) { return Task.FromResult(Unavailable(id, ex)); }
+                }
+                state = loop.GetGroundRollingMutationState();
+                if (request.BaseGeneration != state.Generation) return Done(GroundRollingOperationStatus.StaleGeneration);
+                if (state.ReadyLifetime is null) return Done(GroundRollingOperationStatus.NotReady);
+                if (state.Value == request.Value) return Done(GroundRollingOperationStatus.Unchanged);
+
+                var proposed = new GroundRollingOperationIntent(GroundRollingOperationJournal.Version, request, state.Value, clock.GetUtcNow());
+                journal.WriteIntent(proposed);
+                if (Read(request.Id) != (proposed, null))
+                    return Task.FromResult(Unavailable(request.Id, new InvalidDataException("地上減速度の変更意図を確定できません。")));
+                operation = new(proposed);
+                active = operation;
+            }
+            catch (Exception ex) when (IsStorageFailure(ex))
+            {
+                return Task.FromResult(Unavailable(request.Id, ex));
+            }
+        }
+        return ApplyAsync(operation, state);
+    }
+
+    /// <summary>既存の追跡処理から実結果を得て、結果だけを追跡の同期境界外で確定する。</summary>
+    private async Task<GroundRollingOperationReceipt> ApplyAsync(ActiveOperation operation, GroundRollingMutationState state)
+    {
+        var request = operation.Intent.Request;
+        var actual = await loop.RequestGroundRollingDecelerationAsync(request.Value, this, state).ConfigureAwait(false);
+        lock (controlGate)
+        {
+            var outcome = actual.Application.HasValue ? GroundRollingOutcome.Applied
+                : actual.Stopped ? GroundRollingOutcome.Stopped : GroundRollingOutcome.NotApplied;
+            operation.Result = new(operation.Intent, outcome, actual.Application?.PreviousValue ?? actual.Value,
+                actual.Value, actual.Generation, actual.Application?.InternalCutoffNs, clock.GetUtcNow());
+            return Confirm(operation, existing: null);
+        }
+    }
+
+    /// <summary>Dの読戻しが一致したときだけ予約を解放する。障害時は同じDを再照合できる状態を残す。</summary>
+    private GroundRollingOperationReceipt Confirm(ActiveOperation operation, GroundRollingOperationResult? existing)
+    {
+        var expected = operation.Result!;
+        var id = operation.Intent.Request.Id;
+        if (!GroundRollingOperationJournal.Matches(operation.Intent, expected))
+            return Unavailable(id, new InvalidDataException("追跡処理の結果と地上減速度の変更意図が一致しません。"));
+
+        Exception? writeError = null;
+        if (existing is null)
+        {
+            try { journal.WriteResult(expected); }
+            catch (Exception ex) when (IsStorageFailure(ex)) { writeError = ex; }
+        }
+        try
+        {
+            if (Read(id) == (operation.Intent, expected))
+            {
+                active = null;
+                return new(GroundRollingOperationStatus.Confirmed, expected);
+            }
+            return Unavailable(id, writeError ?? new InvalidDataException("地上減速度の反映根拠を確定できません。"));
+        }
+        catch (Exception ex) when (IsStorageFailure(ex))
+        {
+            return Unavailable(id, writeError ?? ex);
+        }
+    }
+
+    /// <summary>照合済みのIDだけを読取障害の保留対象から外す。</summary>
+    private (GroundRollingOperationIntent?, GroundRollingOperationResult?) Read(GroundRollingOperationId id)
+    {
+        var records = journal.Read(id);
+        unreadable.Remove(id);
+        return records;
+    }
+
+    /// <summary>照合不能なIDを保持し、成否を確定せず保存障害を返す。</summary>
+    private GroundRollingOperationReceipt Unavailable(GroundRollingOperationId id, Exception error)
+    {
+        unreadable.Add(id);
+        return new(GroundRollingOperationStatus.StorageUnavailable, StorageError: error);
+    }
+
+    /// <summary>追跡を止めずに受付内で処理する保存・読取・記録検証の障害を分類する。</summary>
+    private static bool IsStorageFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException;
+
+    /// <summary>永続化した結果を伴わない受付状態を直ちに返す。</summary>
+    private static Task<GroundRollingOperationReceipt> Done(GroundRollingOperationStatus status) =>
+        Task.FromResult(new GroundRollingOperationReceipt(status));
+
+    /// <summary>B確定後の唯一の操作予約。Dの障害時も実結果を再適用せず保持する。</summary>
+    private sealed class ActiveOperation(GroundRollingOperationIntent intent)
+    {
+        /// <summary>読戻しで一致した、変更不可のB。</summary>
+        internal GroundRollingOperationIntent Intent { get; } = intent;
+        /// <summary>適用処理で得たDの原本。未適用の判断が確定する前は null。</summary>
+        internal GroundRollingOperationResult? Result { get; set; }
+    }
+}

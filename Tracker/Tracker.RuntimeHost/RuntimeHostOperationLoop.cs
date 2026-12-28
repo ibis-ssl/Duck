@@ -72,6 +72,7 @@ public sealed partial class RuntimeHostOperationLoop
         this.timeProvider = timeProvider;
         this.liveHostOptions = liveHostOptions;
         this.recordingConfigured = recordingConfigured;
+        effectiveRollingDeceleration = (float)(resolvedOptions.SelectedWorld?.RollingDeceleration ?? 0);
     }
 
     /// <summary>

@@ -152,7 +152,7 @@ public sealed partial class RuntimeHostOperationLoop
         if (pending is { } completed && pendingRollingDeceleration == pending)
         {
             pendingRollingDeceleration = null;
-            completed.Completion.SetResult(application);
+            completed.Complete(CompleteRollingDeceleration(application, lifetime is not { IsCancellationRequested: false }));
         }
         var utc = packetBuffer.Clock.GetUtcNow();
         var output = packetBuffer.CommitSelected(batch.Generation,
