@@ -510,9 +510,10 @@ public sealed class OwnedRefereeReconfigurationTests
             DelayStopOnCommandNumber = 2,
         };
         var state = new OwnedRefereeEndpointState("ws://game-controller:8082/api/control");
-        var coordinator = CreateCoordinator(
-            adapter, gc, referee, state,
-            cancel ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(250));
+        var clock = new ManualDeadlineClock();
+        var timeout = TimeSpan.FromSeconds(5);
+        var coordinator = new OwnedRefereeReconfigurationCoordinator(
+            adapter, gc, referee, state, RunId, EngineId, timeout, timeProvider: clock);
         using var cancellation = new CancellationTokenSource();
 
         var execution = coordinator.ExecuteAsync(cancellation.Token);
@@ -521,7 +522,11 @@ public sealed class OwnedRefereeReconfigurationTests
         {
             cancellation.Cancel();
         }
-        var result = await execution;
+        else
+        {
+            clock.Advance(timeout);
+        }
+        var result = await execution.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(cancel, result.Canceled);
         Assert.False(result.Success);
 
@@ -531,6 +536,7 @@ public sealed class OwnedRefereeReconfigurationTests
         Assert.Equal(1, adapter.LifecycleCommands.Count(command => command == ("referee-driver", KnownResourceCommands.StartCommand)));
 
         adapter.PublishReferee(KnownResourceStates.Running, RefNewId);
+        clock.Advance(TimeSpan.FromSeconds(1));
         await adapter.LateStopCommandEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         var beforeLateStop = await coordinator.ExecuteAsync(CancellationToken.None);
@@ -541,6 +547,7 @@ public sealed class OwnedRefereeReconfigurationTests
         adapter.PublishReferee(KnownResourceStates.Stopping, RefNewId);
         Assert.False((await coordinator.ExecuteAsync(CancellationToken.None)).Success);
         adapter.PublishReferee(KnownResourceStates.Finished, RefNewId);
+        clock.Advance(TimeSpan.FromSeconds(1));
     }
 
     /// <summary>ネットワーク名が一致する接続先の IPv4 を採用し、名前の不一致、ループバック、不正なアドレス、IPv6 は拒否することを確認します。</summary>

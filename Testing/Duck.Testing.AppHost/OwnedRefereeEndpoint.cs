@@ -434,8 +434,10 @@ internal sealed class OwnedRefereeReconfigurationCoordinator(
     string runId,
     string expectedEngineId,
     TimeSpan timeout,
-    ILogger? logger = null)
+    ILogger? logger = null,
+    TimeProvider? timeProvider = null)
 {
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly SemaphoreSlim gate = new(1, 1);
     private Task<bool>? lateStartCleanup;
     private const string GameControllerRole = "game-controller";
@@ -481,8 +483,8 @@ internal sealed class OwnedRefereeReconfigurationCoordinator(
             lateStartCleanup = null;
         }
 
-        using var operationDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        operationDeadline.CancelAfter(timeout);
+        using var deadline = new CancellationTokenSource(timeout, clock);
+        using var operationDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         var operationToken = operationDeadline.Token;
 
         long generation = 0;
@@ -730,8 +732,8 @@ internal sealed class OwnedRefereeReconfigurationCoordinator(
         Func<OwnedResourceObservation, bool> predicate,
         CancellationToken cancellationToken)
     {
-        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutSource.CancelAfter(timeout);
+        using var deadline = new CancellationTokenSource(timeout, clock);
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         var current = adapter.GetCurrent(resource);
         if (IsCurrent(current, resource) && predicate(current!))
         {
@@ -797,7 +799,7 @@ internal sealed class OwnedRefereeReconfigurationCoordinator(
 
     private async Task<bool> ObserveLateDependentAsync(Task<bool> possibleLateStart, bool runningWasObserved)
     {
-        using var timeoutSource = new CancellationTokenSource(timeout);
+        using var timeoutSource = new CancellationTokenSource(timeout, clock);
         try
         {
             await possibleLateStart.ConfigureAwait(false);
@@ -847,7 +849,7 @@ internal sealed class OwnedRefereeReconfigurationCoordinator(
                     return true;
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeoutSource.Token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(100), clock, timeoutSource.Token).ConfigureAwait(false);
             }
 
             return false;
