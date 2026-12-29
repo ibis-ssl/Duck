@@ -16,7 +16,7 @@ internal sealed record WorldObservationQuery(long SourceNs, int CameraId, IReadO
 /// <param name="RobotObservations">今周期に関連付けた機体検出数。</param>
 /// <param name="UncalibratedPackets">カメラ校正がなく、球側の機体照会を省いた数。</param>
 /// <param name="BackwardsRobotObservations">同カメラ受理時計が逆行または別パケットと同時刻のため比較から棄却した機体検出数。</param>
-/// <param name="BackwardsRobotQueries">候補の確定時計より古い照会のため比較から分離した機体数。</param>
+/// <param name="BackwardsRobotQueries">候補の確定時計より古い世界公開時の照会で分離した機体数。</param>
 /// <param name="BackwardsBallPackets">候補の時計境界により一部を比較から分離した球パケット数。</param>
 /// <param name="InvalidRobotObservations">必要な識別・姿勢がないため比較から分離した機体検出数。</param>
 /// <param name="RejectedWrappers">比較世界で必須項目不足により棄却したwrapperの累計数。</param>
