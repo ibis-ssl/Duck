@@ -44,7 +44,7 @@ internal sealed class ErForceWorldRobotTracking
             foreach (var raw in detections)
             {
                 if (region is not null && !region.Contains(raw.X, raw.Y)) continue;
-                if (!raw.HasRobotId || !raw.HasX || !raw.HasY || !raw.HasOrientation ||
+                if (!raw.HasRobotId || !raw.HasX || !raw.HasY ||
                     !float.IsFinite(raw.X) || !float.IsFinite(raw.Y) || !float.IsFinite(raw.Orientation))
                 {
                     invalid++;

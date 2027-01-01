@@ -134,6 +134,90 @@ public sealed partial class SelectedErForceWorldTests
         Assert.Equal(result, store.GetSnapshot().LatestSelectedOutput);
     }
 
+
+    /// <summary>任意方位の省略と明示0は同じ機体観測・候補状態・公式出力にし、番号不足と非有限値を区別する。</summary>
+    [Theory]
+    [InlineData("normal", true)]
+    [InlineData("zero", true)]
+    [InlineData("omitted", true)]
+    [InlineData("no-id", false)]
+    [InlineData("both-omitted", false)]
+    [InlineData("nonfinite", false)]
+    public void SelectedOptionalRobotFieldsFollowReference(string condition, bool accepted)
+    {
+        var actual = Run(condition, accepted);
+        if (condition == "omitted")
+            Assert.Equal(Run("zero", true), actual);
+
+        ByteString[] Run(string mode, bool validRobot)
+        {
+            var clock = new Clock();
+            var options = SelectedOptions(true);
+            var store = new TrackedSnapshotStore();
+            var sink = new Sink(false);
+            var engine = new TrackerEngine();
+            var coordinator = new TrackerCoordinator(engine,
+                new TrackerPacketGenerator(options.PublisherOptions.SourceName, options.PublisherOptions.Uuid),
+                options, store, sink, [], true, clock);
+            coordinator.ProcessPacket(Geometry(), clock.GetUtcNow(), monotonicReceivedTimestamp: clock.GetTimestamp());
+            var published = new List<ByteString>();
+            for (uint i = 0; i < 8; i++)
+            {
+                var packet = Packet(i, 100 + i * .01);
+                var robot = packet.Detection.RobotsBlue[0];
+                robot.X += 10 * i;
+                robot.Y = 250;
+                if (mode == "normal") robot.Orientation = .3f;
+                if (mode == "nonfinite") robot.Orientation = float.NaN;
+                if (mode is "no-id" or "both-omitted") robot.ClearRobotId();
+                if (mode is "omitted" or "both-omitted") robot.ClearOrientation();
+                var wire = SSL_WrapperPacket.Parser.ParseFrom(packet.ToByteArray());
+                Assert.True(wire.IsInitialized());
+                Assert.Equal(mode is not ("omitted" or "both-omitted"), wire.Detection.RobotsBlue[0].HasOrientation);
+                Assert.Equal(mode is not ("no-id" or "both-omitted"), wire.Detection.RobotsBlue[0].HasRobotId);
+                coordinator.ProcessPacket(wire, clock.GetUtcNow(), monotonicReceivedTimestamp: clock.GetTimestamp());
+                clock.Advance(10_000_000);
+                coordinator.PublishPeriodic();
+
+                var snapshot = Assert.IsType<Tracker.Core.Balls.BallWorldComparisonSnapshot>(engine.LatestBallWorldComparison);
+                Assert.Equal(1, snapshot.Packets);
+                Assert.Equal(validRobot ? 1 : 0, snapshot.RobotObservations);
+                Assert.Equal(validRobot ? 0 : 1, snapshot.InvalidRobotObservations);
+                Assert.Equal(0, snapshot.RejectedWrappers);
+                Assert.Equal(0, snapshot.BackwardsRobotObservations);
+                Assert.Equal(0, snapshot.BackwardsRobotQueries);
+                Assert.Null(engine.BallWorldComparisonFailure);
+                var output = Assert.IsType<PublishedTrackerOutput>(store.GetSnapshot().LatestSelectedOutput);
+                Assert.Equal(SelectedPublicationOutcome.Sent, output.Outcome);
+                Assert.Equal(output.Payload, sink.Last!.ToByteString());
+                var robots = output.ReadPacket()!.TrackedFrame.Robots;
+                var observed = Assert.Single(snapshot.ObservationQueries);
+                if (validRobot)
+                {
+                    var state = Assert.Single(snapshot.Robots);
+                    Assert.Equal((int)i + 1, state.ObservationCount);
+                    Assert.Single(observed.Robots);
+                    var tracked = Assert.Single(robots);
+                    Assert.Equal(8u, tracked.RobotId.Id);
+                    Assert.Equal(Team.Blue, tracked.RobotId.Team);
+                    Assert.InRange(Math.Abs(tracked.Orientation - (mode == "normal" ? .3f : 0)), 0, .00001f);
+                    Assert.True(float.IsFinite(tracked.Pos.X) && float.IsFinite(tracked.Pos.Y));
+                    Assert.True(float.IsFinite(tracked.Vel.X) && float.IsFinite(tracked.Vel.Y));
+                    Assert.InRange(Math.Abs(tracked.VelAngular), 0, .00001f);
+                }
+                else
+                {
+                    Assert.Empty(snapshot.Robots);
+                    Assert.Empty(observed.Robots);
+                    Assert.Empty(robots);
+                }
+                published.Add(output.Payload!);
+            }
+            Assert.Equal(8, sink.Attempts);
+            return published.ToArray();
+        }
+    }
+
     /// <summary>送信完了時刻と入力時刻を分け、送信失敗または受信世代変更の直後は以前の送信証跡を返さない。</summary>
     [Fact]
     public void SelectedHealthExposesOnlyCurrentSuccessfulSend()
